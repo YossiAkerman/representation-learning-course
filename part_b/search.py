@@ -1,0 +1,503 @@
+"""B1 contrastive matrix: three losses, then a batch-size sweep.
+
+Running this file trains the 12 proxy models. Importing it does not.
+`--configs-only` writes the proxy files and stops. After the three full
+retrains have validation k-NN and geometry files, `--batch-sweep` writes the
+other batch sizes. `--select` records the winner in results/b1_selected.json.
+"""
+
+import argparse
+import csv
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from augmentations import FULL_RECIPE
+
+TEMPERATURES = (0.07, 0.1, 0.2, 0.5)
+MARGINS = (0.2, 0.5, 1.0, 2.0)
+COMPARE_BATCH = 256
+SWEEP_BATCHES = (64, 128, 512)
+PROBE_BATCH = 128
+PROBE_LR = 0.001
+PROXY_EPOCHS = 2
+FULL_EPOCHS = 10
+
+_BASE = {
+    "EXPERIMENT_NAME": "b1_ntxent_t0p07",
+    "MODEL": "simclr",
+    "DATASET": "tinyimagenet",
+    "DATASET_NAME": "zh-plus/tiny-imagenet",
+    "LATENT_DIM": 256,
+    "PROJECTOR_DIM": 128,
+    "LOSS_NAME": "nt_xent",
+    "TEMPERATURE": 0.07,
+    "MARGIN": 1.0,
+    "AUGMENTATIONS": FULL_RECIPE,
+    "SELECTION_SOURCE": "b1_proxy",
+    "LEARNING_RATE": 0.001,
+    "BATCH_SIZE": COMPARE_BATCH,
+    "NUM_EPOCHS": PROXY_EPOCHS,
+    "SEED": 42,
+    "NUM_CLASSES": 200,
+    "VAL_PER_CLASS": 50,
+    "NUM_WORKERS": 0,
+    "LABEL_FRACTION": 1.0,
+    "PROXY_PER_CLASS": None,
+    "DATA_DIR": "dataset/",
+    "SPLITS_DIR": "splits",
+    "ACCELERATOR": "auto",
+    "DEVICES": 1,
+    "PRECISION": "16-mixed",
+    "CHECKPOINT_DIR": "checkpoints/b1_ntxent_t0p07",
+    "ENCODER_PATH": "checkpoints/b1_ntxent_t0p07/encoder.pt",
+    "PRETRAINED_ENCODER": None,
+    "LOG_DIR": "tb_logs",
+    "RESULTS_DIR": "results",
+    "FIGURES_DIR": "figures",
+    "KNN_K": 20,
+    "EVAL_ONLY": False,
+    # Official test stays closed until a selected final config sets this true.
+    "ALLOW_TEST": False,
+}
+
+
+def setting_tag(loss_name, temperature, margin):
+    """Stable filename stem for one loss and its hyperparameter."""
+    if loss_name == "triplet":
+        return "triplet_m" + f"{float(margin):.1f}".replace(".", "p")
+    short = {"nt_xent": "ntxent", "nt_logistic": "logistic"}[loss_name]
+    return short + "_t" + f"{float(temperature):.2f}".replace(".", "p")
+
+
+def proxy_grid():
+    """Four temperatures for each softmax-style loss, and four triplet margins."""
+    rows = []
+    for loss_name in ("nt_xent", "nt_logistic"):
+        for temperature in TEMPERATURES:
+            rows.append({
+                "loss_name": loss_name,
+                "temperature": temperature,
+                "margin": 1.0,
+            })
+    for margin in MARGINS:
+        rows.append({
+            "loss_name": "triplet",
+            "temperature": 0.1,
+            "margin": margin,
+        })
+    return rows
+
+
+def rank_trials(rows):
+    """Best validation k-NN, then lower alignment, then lower uniformity."""
+    return sorted(rows, key=lambda row: (-row["knn_top1"], row["alignment"], row["uniformity"]))
+
+
+def winners_by_loss(rows):
+    """The selected hyperparameter inside each loss family."""
+    winners = {}
+    for loss_name in ("nt_xent", "nt_logistic", "triplet"):
+        group = [row for row in rows if row["loss_name"] == loss_name]
+        if not group:
+            raise ValueError(f"No trials for loss {loss_name}.")
+        winners[loss_name] = rank_trials(group)[0]
+    return winners
+
+
+def experiment_settings(**overrides):
+    values = dict(_BASE)
+    values.update(overrides)
+    name = values["EXPERIMENT_NAME"]
+    if "CHECKPOINT_DIR" not in overrides:
+        values["CHECKPOINT_DIR"] = f"checkpoints/{name}"
+    if "ENCODER_PATH" not in overrides:
+        values["ENCODER_PATH"] = f"checkpoints/{name}/encoder.pt"
+    return values
+
+
+def render_config(values, comment):
+    """One assignment per line, in a stable order."""
+    lines = [f"# {comment}", ""]
+    written = set()
+    for key in _BASE:
+        if key in values:
+            lines.append(f"{key} = {values[key]!r}")
+            written.add(key)
+    for key, value in values.items():
+        if key not in written:
+            lines.append(f"{key} = {value!r}")
+    return "\n".join(lines) + "\n"
+
+
+def write_config(path, values, comment):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(render_config(values, comment))
+
+
+def _pretrain_values(name, loss_name, temperature, margin, epochs, batch_size, comment_source):
+    return experiment_settings(
+        EXPERIMENT_NAME=name,
+        MODEL="simclr",
+        DATASET="tinyimagenet",
+        NUM_CLASSES=200,
+        LOSS_NAME=loss_name,
+        TEMPERATURE=temperature,
+        MARGIN=margin,
+        AUGMENTATIONS=FULL_RECIPE,
+        SELECTION_SOURCE=comment_source,
+        BATCH_SIZE=batch_size,
+        NUM_EPOCHS=epochs,
+        LEARNING_RATE=0.001,
+        EVAL_ONLY=False,
+        PRETRAINED_ENCODER=None,
+    )
+
+
+def write_proxy_configs(directory):
+    """Twelve two-epoch configs. The batch and the recipe stay fixed."""
+    directory = Path(directory)
+    written = []
+    for row in proxy_grid():
+        tag = setting_tag(row["loss_name"], row["temperature"], row["margin"])
+        name = f"b1_{tag}"
+        values = _pretrain_values(
+            name,
+            row["loss_name"],
+            row["temperature"],
+            row["margin"],
+            PROXY_EPOCHS,
+            COMPARE_BATCH,
+            "b1_proxy",
+        )
+        write_config(
+            directory / f"{name}.py",
+            values,
+            "B1 proxy. Two epochs on the full training split, batch 256, full SimCLR recipe. "
+            "Validation k-NN picks the temperature or margin inside this loss.",
+        )
+        written.append(name)
+    return written
+
+
+def write_full_configs(winners, directory):
+    """Ten-epoch retrain, Tiny-ImageNet probe, and CIFAR-100 probe for each loss."""
+    directory = Path(directory)
+    names = []
+    for loss_name, row in winners.items():
+        tag = setting_tag(loss_name, row["temperature"], row["margin"])
+        name = f"b1_full_{tag}"
+        values = _pretrain_values(
+            name,
+            loss_name,
+            row["temperature"],
+            row["margin"],
+            FULL_EPOCHS,
+            COMPARE_BATCH,
+            "b1_full",
+        )
+        write_config(
+            directory / f"{name}.py",
+            values,
+            "B1 full retrain of the proxy winner for this loss. Ten epochs, batch 256.",
+        )
+        _write_probe(directory, name, values, "tinyimagenet", 200)
+        _write_probe(directory, name, values, "cifar100", 100)
+        _write_cifar_eval(directory, name, values)
+        names.append(name)
+    return names
+
+
+def write_batch_configs(winner, directory):
+    """Same loss and hyperparameter as the winning full run, at the other batch sizes."""
+    directory = Path(directory)
+    names = []
+    tag = setting_tag(winner["loss_name"], winner["temperature"], winner["margin"])
+    for batch_size in SWEEP_BATCHES:
+        name = f"b1_batch{batch_size}_{tag}"
+        values = _pretrain_values(
+            name,
+            winner["loss_name"],
+            winner["temperature"],
+            winner["margin"],
+            FULL_EPOCHS,
+            batch_size,
+            "b1_batch",
+        )
+        write_config(
+            directory / f"{name}.py",
+            values,
+            "B1 batch-size sweep. Only BATCH_SIZE changes relative to the winning full run.",
+        )
+        _write_probe(directory, name, values, "tinyimagenet", 200)
+        names.append(name)
+    return names
+
+
+def _write_probe(directory, pretrain_name, pretrain, dataset, num_classes):
+    prefix = "" if dataset == "tinyimagenet" else "cifar_"
+    name = f"{prefix}probe_{pretrain_name}"
+    encoder = pretrain["ENCODER_PATH"]
+    comment = (
+        "Frozen linear probe. LOSS_NAME records which encoder was loaded. "
+        "The probe itself is cross-entropy on clean images."
+    )
+    values = experiment_settings(
+        EXPERIMENT_NAME=name,
+        MODEL="linear_probe",
+        DATASET=dataset,
+        NUM_CLASSES=num_classes,
+        LOSS_NAME=pretrain["LOSS_NAME"],
+        TEMPERATURE=pretrain["TEMPERATURE"],
+        MARGIN=pretrain["MARGIN"],
+        AUGMENTATIONS=pretrain["AUGMENTATIONS"],
+        SELECTION_SOURCE="b1_probe",
+        BATCH_SIZE=PROBE_BATCH,
+        NUM_EPOCHS=FULL_EPOCHS,
+        LEARNING_RATE=PROBE_LR,
+        LABEL_FRACTION=1.0,
+        PRETRAINED_ENCODER=encoder,
+        ENCODER_PATH=encoder,
+        EVAL_ONLY=False,
+    )
+    write_config(directory / f"{name}.py", values, comment)
+
+
+def _write_cifar_eval(directory, pretrain_name, pretrain):
+    """k-NN on CIFAR-100 loads the Tiny-ImageNet encoder and does not train."""
+    name = f"cifar_eval_{pretrain_name}"
+    values = experiment_settings(
+        EXPERIMENT_NAME=name,
+        MODEL="simclr",
+        DATASET="cifar100",
+        NUM_CLASSES=100,
+        LOSS_NAME=pretrain["LOSS_NAME"],
+        TEMPERATURE=pretrain["TEMPERATURE"],
+        MARGIN=pretrain["MARGIN"],
+        AUGMENTATIONS=pretrain["AUGMENTATIONS"],
+        SELECTION_SOURCE="b1_cifar_eval",
+        BATCH_SIZE=PROBE_BATCH,
+        NUM_EPOCHS=0,
+        PRETRAINED_ENCODER=pretrain["ENCODER_PATH"],
+        ENCODER_PATH=pretrain["ENCODER_PATH"],
+        EVAL_ONLY=True,
+    )
+    write_config(
+        directory / f"{name}.py",
+        values,
+        "CIFAR-100 evaluation of a Tiny-ImageNet encoder. train.py refuses this file.",
+    )
+
+
+def selection_record(winner, source):
+    tag = setting_tag(winner["loss_name"], winner["temperature"], winner["margin"])
+    experiment = winner.get("experiment")
+    if experiment is None:
+        experiment = f"b1_full_{tag}" if int(winner["batch_size"]) == COMPARE_BATCH else f"b1_batch{int(winner['batch_size'])}_{tag}"
+    encoder = winner.get("encoder_path", f"checkpoints/{experiment}/encoder.pt")
+    return {
+        "loss_name": winner["loss_name"],
+        "temperature": winner["temperature"],
+        "margin": winner["margin"],
+        "batch_size": int(winner["batch_size"]),
+        "experiment": experiment,
+        "encoder_path": encoder,
+        "knn_top1": winner["knn_top1"],
+        "alignment": winner["alignment"],
+        "uniformity": winner["uniformity"],
+        "source": source,
+    }
+
+
+def write_selection(path, record):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=2))
+
+
+def proxy_commands(name, geometry=True):
+    """Train and score validation only. The official test split is not in this list."""
+    commands = [
+        [sys.executable, "train.py", "--config", name],
+        [sys.executable, "evaluate.py", "--config", name, "--protocol", "knn", "--split", "val"],
+    ]
+    if geometry:
+        commands.append(
+            [sys.executable, "evaluate.py", "--config", name, "--protocol", "geometry", "--split", "val"]
+        )
+    return commands
+
+
+def read_trial(root, name, loss_name, temperature, margin, batch_size):
+    root = Path(root)
+    fit = json.loads((root / "results" / f"{name}.json").read_text())
+    knn = json.loads((root / "results" / f"{name}_knn_val_f100.json").read_text())
+    geometry = json.loads((root / "results" / f"{name}_geometry_val.json").read_text())
+    return {
+        "experiment": name,
+        "loss_name": loss_name,
+        "temperature": temperature,
+        "margin": margin,
+        "batch_size": batch_size,
+        "epochs": fit["epochs"],
+        "knn_top1": knn["top1"],
+        "knn_top5": knn["top5"],
+        "alignment": geometry["alignment_z"],
+        "uniformity": geometry["uniformity_z"],
+        "collapse_std_mean": geometry["collapse_std_z_mean"],
+        "collapse_std_min": geometry["collapse_std_z_min"],
+        "encoder_path": f"checkpoints/{name}/encoder.pt",
+    }
+
+
+def _write_trial_csv(path, rows, selected_names):
+    fieldnames = [
+        "experiment",
+        "loss_name",
+        "temperature",
+        "margin",
+        "batch_size",
+        "epochs",
+        "knn_top1",
+        "knn_top5",
+        "alignment",
+        "uniformity",
+        "collapse_std_mean",
+        "collapse_std_min",
+        "selected_in_family",
+        "selected_overall",
+    ]
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    overall = rank_trials(rows)[0]["experiment"]
+    with path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in rank_trials(rows):
+            writer.writerow({
+                **{key: row[key] for key in fieldnames if key in row},
+                "selected_in_family": int(row["experiment"] in selected_names),
+                "selected_overall": int(row["experiment"] == overall),
+            })
+
+
+def _run_commands(root, name):
+    for command in proxy_commands(name):
+        if "--test" in command or "test" in command[1:]:
+            raise RuntimeError(f"Refusing a test-split command: {command}")
+        subprocess.run(command, cwd=root, check=True)
+
+
+def train_proxies(root):
+    root = Path(root)
+    write_proxy_configs(root / "configs")
+    rows = []
+    for spec in proxy_grid():
+        tag = setting_tag(spec["loss_name"], spec["temperature"], spec["margin"])
+        name = f"b1_{tag}"
+        _run_commands(root, name)
+        rows.append(read_trial(root, name, spec["loss_name"], spec["temperature"], spec["margin"], COMPARE_BATCH))
+    winners = winners_by_loss(rows)
+    _write_trial_csv(
+        root / "results" / "b1_trials.csv",
+        rows,
+        {row["experiment"] for row in winners.values()},
+    )
+    write_full_configs(winners, root / "configs")
+    print("Wrote results/b1_trials.csv and the three full retrain configs.")
+    for loss_name, row in winners.items():
+        print(f"  {loss_name}: {row['experiment']} knn {row['knn_top1']:.4f}")
+    return winners
+
+
+def _full_name(row):
+    tag = setting_tag(row["loss_name"], row["temperature"], row["margin"])
+    return f"b1_full_{tag}"
+
+
+def batch_sweep_from_results(root):
+    """Read the three full-run scores and write the 64, 128, and 512 configs."""
+    root = Path(root)
+    table = list(csv.DictReader((root / "results" / "b1_trials.csv").open()))
+    winners = winners_by_loss([
+        {
+            **row,
+            "temperature": float(row["temperature"]),
+            "margin": float(row["margin"]),
+            "batch_size": int(float(row["batch_size"])),
+            "knn_top1": float(row["knn_top1"]),
+            "alignment": float(row["alignment"]),
+            "uniformity": float(row["uniformity"]),
+        }
+        for row in table
+        if int(row["selected_in_family"]) == 1
+    ])
+    full_rows = []
+    for row in winners.values():
+        name = _full_name(row)
+        full_rows.append(read_trial(
+            root,
+            name,
+            row["loss_name"],
+            float(row["temperature"]),
+            float(row["margin"]),
+            COMPARE_BATCH,
+        ))
+    best = rank_trials(full_rows)[0]
+    write_batch_configs(best, root / "configs")
+    print(f"Batch sweep follows {best['experiment']}.")
+    return best
+
+
+def select_from_results(root):
+    """Pick the best completed batch, including the batch-256 full run."""
+    root = Path(root)
+    best_full = batch_sweep_from_results(root)
+    tag = setting_tag(best_full["loss_name"], best_full["temperature"], best_full["margin"])
+    candidates = [best_full]
+    for batch_size in SWEEP_BATCHES:
+        name = f"b1_batch{batch_size}_{tag}"
+        path = root / "results" / f"{name}_knn_val_f100.json"
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"Missing {path.name}. Train {name} and run validation k-NN and geometry before --select."
+            )
+        candidates.append(read_trial(
+            root,
+            name,
+            best_full["loss_name"],
+            best_full["temperature"],
+            best_full["margin"],
+            batch_size,
+        ))
+    winner = rank_trials(candidates)[0]
+    record = selection_record(winner, "b1_batch_sweep")
+    write_selection(root / "results" / "b1_selected.json", record)
+    print(f"Selected {record['experiment']} batch {record['batch_size']} -> results/b1_selected.json")
+    return record
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Write and, unless --configs-only, train the B1 proxy matrix.")
+    parser.add_argument("--configs-only", action="store_true", help="Write the 12 proxy configs and stop.")
+    parser.add_argument("--batch-sweep", action="store_true", help="Write batch 64, 128, and 512 configs from the full runs.")
+    parser.add_argument("--select", action="store_true", help="Write results/b1_selected.json from the finished sweep.")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent
+    if args.configs_only:
+        names = write_proxy_configs(root / "configs")
+        print(f"Wrote {len(names)} proxy configs.")
+        return
+    if args.select:
+        select_from_results(root)
+        return
+    if args.batch_sweep:
+        batch_sweep_from_results(root)
+        return
+    train_proxies(root)
+
+
+if __name__ == "__main__":
+    main()

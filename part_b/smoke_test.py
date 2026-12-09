@@ -1,0 +1,522 @@
+"""Checks for SimCLR losses, two-view batches, geometry, and the experiment matrix.
+
+The loss and geometry checks do not download data. The split check and the
+one-batch training run do. This file does not train the 12 proxy models.
+"""
+
+import importlib.util
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+import pytorch_lightning as pl
+from torch.utils.data import DataLoader, Dataset
+
+import config
+from ablate import (
+    FALLBACK_SELECTION,
+    ablation_grid,
+    ablation_name,
+    matrix_rows,
+    rank_ablations,
+    write_ablation_configs,
+    write_heatmap,
+    write_selected_config,
+)
+from augmentations import (
+    FULL_RECIPE,
+    ContrastiveTransformations,
+    build_view_transform,
+    resolve_augmentations,
+)
+from datamodule import CIFAR100DataModule, TinyImageNetDataModule, TwoViewDataset, verify_dataset
+from evaluate import accuracy_from_scores, weighted_knn
+from losses import negative_mask, nt_logistic_loss, nt_xent_loss, positive_index, triplet_loss
+from metrics import alignment, collapse_std, uniformity
+from model import EncoderClassifier, SimCLR, build_encoder
+from search import (
+    proxy_commands,
+    proxy_grid,
+    rank_trials,
+    setting_tag,
+    winners_by_loss,
+    write_batch_configs,
+    write_full_configs,
+    write_proxy_configs,
+)
+
+
+def check(passed, name, condition):
+    if not condition:
+        raise AssertionError(name)
+    print(f"PASS  {name}", flush=True)
+    passed.append(name)
+
+
+def _read_config(path):
+    spec = importlib.util.spec_from_file_location(f"loaded.{path.stem}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return {key: value for key, value in vars(module).items() if key.isupper()}
+
+
+def _naive_nt_xent(z1, z2, temperature):
+    """Loop form of NT-Xent. The denominator is every view except the anchor."""
+    z1 = F.normalize(z1.float(), dim=-1)
+    z2 = F.normalize(z2.float(), dim=-1)
+    out = torch.cat([z1, z2], dim=0)
+    sim = torch.mm(out, out.t()) / temperature
+    n_images = z1.shape[0]
+    total = sim.new_zeros(())
+    for anchor in range(out.shape[0]):
+        positive = int(positive_index(n_images)[anchor])
+        others = [sim[anchor, column] for column in range(out.shape[0]) if column != anchor]
+        if len(others) != out.shape[0] - 1 or positive == anchor:
+            raise AssertionError("NT-Xent denominator dropped the wrong columns")
+        total = total - sim[anchor, positive] + torch.logsumexp(torch.stack(others), dim=0)
+    return total / out.shape[0]
+
+
+def _naive_nt_logistic(z1, z2, temperature):
+    """One binary term per other view. The partner is the only positive label."""
+    z1 = F.normalize(z1.float(), dim=-1)
+    z2 = F.normalize(z2.float(), dim=-1)
+    out = torch.cat([z1, z2], dim=0)
+    sim = torch.mm(out, out.t()) / temperature
+    n_images = z1.shape[0]
+    losses = []
+    for anchor in range(out.shape[0]):
+        positive = int(positive_index(n_images)[anchor])
+        for column in range(out.shape[0]):
+            if column == anchor:
+                continue
+            target = 1.0 if column == positive else 0.0
+            losses.append(F.binary_cross_entropy_with_logits(sim[anchor, column], sim.new_tensor(target)))
+    if len(losses) != out.shape[0] * (out.shape[0] - 1):
+        raise AssertionError("NT-Logistic did not score every non-self pair")
+    return torch.stack(losses).mean()
+
+
+def _hand_cosine_triplet(z1, z2, margin):
+    """Assignment triplet from explicit cosines. Does not call triplet_loss."""
+    z1 = F.normalize(z1.float(), dim=-1)
+    z2 = F.normalize(z2.float(), dim=-1)
+    views = torch.cat([z1, z2], dim=0)
+    similarity = torch.mm(views, views.t())
+    n_images = z1.shape[0]
+    anchor_losses = []
+    for anchor in range(views.shape[0]):
+        positive = (anchor + n_images) % (2 * n_images)
+        hinges = []
+        for other in range(views.shape[0]):
+            if other == anchor or other == positive:
+                continue
+            hinges.append(torch.relu(similarity[anchor, other] - similarity[anchor, positive] + margin))
+        if len(hinges) != 2 * n_images - 2:
+            raise AssertionError("hand triplet did not keep 2N-2 negatives")
+        anchor_losses.append(torch.stack(hinges).mean())
+    return torch.stack(anchor_losses).mean()
+
+
+class _Images(Dataset):
+    def __len__(self):
+        return 10
+
+    def __getitem__(self, index):
+        return torch.rand(3, 64, 64), index % 3
+
+
+class _Views(Dataset):
+    def __len__(self):
+        return 4
+
+    def __getitem__(self, index):
+        return (torch.rand(3, 64, 64), torch.rand(3, 64, 64)), 0
+
+
+def main():
+    root = Path(__file__).resolve().parent
+    passed = []
+    check(passed, "this package is part_b", root.name == "part_b" and "part_a" not in str(config.__file__))
+
+    fixed_z1 = torch.tensor([[1.0, 0.0], [0.2, 0.8], [0.0, 1.0]])
+    fixed_z2 = torch.tensor([[0.6, 0.3], [-0.4, 0.7], [0.5, -0.2]])
+    partners = positive_index(2)
+    mask = negative_mask(2)
+    check(passed, "positive rows are i and i+N", partners.tolist() == [2, 3, 0, 1])
+    check(
+        passed,
+        "each anchor has 2N-2 negatives, excluding self and the positive",
+        int(mask.sum()) == 8 and not bool(mask.diag().any()) and not bool(mask[torch.arange(4), partners].any()),
+    )
+    invalid = mask.clone()
+    invalid.fill_diagonal_(True)
+    check(passed, "a mask that keeps self-pairs is not N(i)", not torch.equal(mask, invalid))
+
+    for temperature in (0.2, 0.5):
+        check(
+            passed,
+            f"NT-Xent at temperature {temperature} matches the explicit denominator",
+            torch.allclose(nt_xent_loss(fixed_z1, fixed_z2, temperature), _naive_nt_xent(fixed_z1, fixed_z2, temperature), atol=1e-5),
+        )
+        check(
+            passed,
+            f"NT-Logistic at temperature {temperature} matches the explicit pairs",
+            torch.allclose(nt_logistic_loss(fixed_z1, fixed_z2, temperature), _naive_nt_logistic(fixed_z1, fixed_z2, temperature), atol=1e-5),
+        )
+    check(
+        passed,
+        "temperature scaling changes the NT-Xent value",
+        not torch.allclose(nt_xent_loss(fixed_z1, fixed_z2, 0.2), nt_xent_loss(fixed_z1, fixed_z2, 0.5)),
+    )
+    steep = nt_xent_loss(fixed_z1, fixed_z2, 1e-6)
+    check(passed, "a very small temperature still gives a finite NT-Xent", bool(torch.isfinite(steep)))
+
+    left = fixed_z1.detach().clone().requires_grad_(True)
+    right = fixed_z2.detach().clone().requires_grad_(True)
+    nt_xent_loss(left, right, 0.5).backward()
+    logistic_left = fixed_z1.detach().clone().requires_grad_(True)
+    logistic_right = fixed_z2.detach().clone().requires_grad_(True)
+    nt_logistic_loss(logistic_left, logistic_right, 0.5).backward()
+    check(
+        passed,
+        "NT-Xent and NT-Logistic gradients are finite and reach both views",
+        left.grad.abs().sum() > 0 and right.grad.abs().sum() > 0 and torch.isfinite(left.grad).all() and torch.isfinite(logistic_left.grad).all() and torch.isfinite(logistic_right.grad).all(),
+    )
+
+    # N=2. Rows are (1,0), (1,0) and (1,0), (0,1), already unit length.
+    # Margin 0.5. The four anchor losses from those cosines are 0.25, 1.5, 0.25, 0.5.
+    anchor = torch.tensor([[1.0, 0.0], [1.0, 0.0]])
+    other = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
+    assignment_triplet = triplet_loss(anchor, other, 0.5)
+    check(passed, "the cosine margin triplet matches the independent pair loop", torch.allclose(assignment_triplet, _hand_cosine_triplet(anchor, other, 0.5), atol=1e-6))
+    check(passed, "the hand-computed cosine margin triplet is 0.625", torch.allclose(assignment_triplet, torch.tensor(0.625), atol=1e-6))
+    flat = torch.ones(2, 4)
+    collapsed_zero = triplet_loss(flat, flat, 0.0)
+    collapsed_two = triplet_loss(flat, flat, 2.0)
+    check(
+        passed,
+        "a collapsed cosine triplet equals the margin and stays finite",
+        torch.allclose(collapsed_zero, torch.tensor(0.0)) and torch.allclose(collapsed_two, torch.tensor(2.0)) and bool(torch.isfinite(assignment_triplet)),
+    )
+    triplet_left = anchor.detach().clone().requires_grad_(True)
+    triplet_right = other.detach().clone().requires_grad_(True)
+    triplet_loss(triplet_left, triplet_right, 1.0).backward()
+    check(
+        passed,
+        "the margin triplet sends a finite gradient to both views",
+        triplet_left.grad is not None and triplet_right.grad is not None and torch.isfinite(triplet_left.grad).all() and torch.isfinite(triplet_right.grad).all() and triplet_left.grad.abs().sum() > 0,
+    )
+
+    same = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
+    swapped_views = torch.tensor([[0.0, 1.0], [1.0, 0.0]])
+    opposite = torch.tensor([[1.0, 0.0], [-1.0, 0.0]])
+    check(passed, "identical views have alignment 0", float(alignment(same, same)) == 0.0)
+    check(passed, "orthogonal paired views have alignment 2", torch.allclose(alignment(same, swapped_views), torch.tensor(2.0)))
+    check(passed, "two opposite unit vectors have uniformity -8", torch.allclose(uniformity(opposite), torch.tensor(-8.0)))
+    repeated = torch.tensor([[1.0, 0.0], [1.0, 0.0]])
+    batch_average = 0.5 * (uniformity(repeated) + uniformity(opposite))
+    check(
+        passed,
+        "averaging batch uniformity is not the dataset uniformity",
+        not torch.allclose(batch_average, uniformity(torch.cat([repeated, opposite]))),
+    )
+    mean_std, min_std = collapse_std(torch.ones(8, 16))
+    spread_std, _ = collapse_std(torch.eye(4))
+    check(passed, "a constant embedding has collapse std 0", float(mean_std) == 0.0 and float(min_std) == 0.0)
+    check(passed, "a non-collapsed embedding has positive per-dimension std", float(spread_std) > 0.0)
+
+    ordered = resolve_augmentations(("blur", "crop"))
+    images = torch.rand(8, 3, 64, 64)
+    transform = ContrastiveTransformations(build_view_transform(FULL_RECIPE))
+    first, second = transform(images[0])
+    check(passed, "augmentation names stay in recipe order", ordered == ("crop", "blur"))
+    check(
+        passed,
+        "a SimCLR view is RGB 64x64 in [0, 1]",
+        tuple(first.shape) == (3, 64, 64) and float(first.min()) >= 0.0 and float(first.max()) <= 1.0 and tuple(second.shape) == first.shape,
+    )
+
+    module = TinyImageNetDataModule(
+        batch_size=4,
+        two_views=True,
+        view_transform=ContrastiveTransformations(build_view_transform(("flip",))),
+    )
+    module.train_ds = _Images()
+    module.val_ds = _Images()
+    module.test_ds = _Images()
+    train_loader = module.train_dataloader()
+    (view_i, view_j), labels = next(iter(train_loader))
+    clean_test, _ = next(iter(module.test_dataloader()))
+    check(passed, "a contrastive training batch is two RGB views", tuple(view_i.shape) == (4, 3, 64, 64) and tuple(view_j.shape) == view_i.shape)
+    check(passed, "the contrastive training loader drops the last partial batch", train_loader.drop_last and not module.val_dataloader().drop_last)
+    check(passed, "the official test loader stays a single clean view", torch.is_tensor(clean_test) and clean_test.ndim == 4)
+
+    model = SimCLR(
+        learning_rate=0.001,
+        latent_dim=256,
+        projector_dim=128,
+        temperature=0.1,
+        margin=1.0,
+        loss_name="nt_xent",
+    )
+    trainer = pl.Trainer(
+        max_epochs=1,
+        accelerator="cpu",
+        devices=1,
+        precision="32-true",
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        limit_train_batches=1,
+        limit_val_batches=1,
+    )
+    view_loader = DataLoader(_Views(), batch_size=4)
+    trainer.fit(model, view_loader, view_loader)
+    logged_keys = set(trainer.callback_metrics)
+    required_logs = {"train_loss_epoch", "val_alignment_z", "val_uniformity_z", "val_collapse_std_z_mean", "val_alignment_h", "val_uniformity_h"}
+    if not required_logs <= logged_keys:
+        raise AssertionError(f"Missing logs {sorted(required_logs - logged_keys)}")
+    finite_logs = all(torch.isfinite(trainer.callback_metrics[key]) for key in required_logs)
+    check(passed, "one batch logs a finite loss and dataset-level z and h geometry", finite_logs)
+    grad_model = SimCLR(0.001, 256, 128, 0.5, 1.0, "nt_xent")
+    grad_loss = grad_model._loss(
+        grad_model.projector(grad_model.encoder(torch.rand(4, 3, 64, 64))),
+        grad_model.projector(grad_model.encoder(torch.rand(4, 3, 64, 64))),
+    )
+    grad_loss.backward()
+    encoder_grad = grad_model.encoder[0].weight.grad
+    check(passed, "the contrastive loss reaches the encoder", encoder_grad is not None and torch.isfinite(encoder_grad).all() and encoder_grad.abs().sum() > 0)
+    represented = model.encoder(torch.rand(4, 3, 64, 64))
+    projected = model.projector(represented)
+    check(passed, "h is [B, 256] and z is [B, 128]", tuple(represented.shape) == (4, 256) and tuple(projected.shape) == (4, 128))
+    encoder_file = root / "checkpoints" / "smoke_encoder.pt"
+    encoder_file.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(model.encoder.state_dict(), encoder_file)
+    saved = torch.load(encoder_file, map_location="cpu", weights_only=True)
+    check(
+        passed,
+        "the encoder file matches build_encoder and omits the projector",
+        set(saved) == set(build_encoder(256).state_dict()) and all("projector" not in key for key in saved),
+    )
+    reloaded = build_encoder(256)
+    reloaded.load_state_dict(saved)
+    check(passed, "the encoder file loads", torch.allclose(reloaded(torch.zeros(1, 3, 64, 64)), model.encoder(torch.zeros(1, 3, 64, 64))))
+
+    probe = EncoderClassifier(0.001, 10, 256, encoder_file, freeze_encoder=True)
+    probe.train()
+    probe_loss = torch.nn.functional.cross_entropy(probe(torch.rand(2, 3, 64, 64)), torch.tensor([0, 1]))
+    probe_loss.backward()
+    frozen = (not probe.encoder.training) and all(parameter.grad is None for parameter in probe.encoder.parameters())
+    check(passed, "a linear probe keeps the encoder frozen", frozen and probe.head.weight.grad is not None)
+    encoder_file.unlink()
+
+    bank = torch.tensor([[1.0, 0.0], [0.9, 0.1], [-1.0, 0.0]])
+    knn_scores = weighted_knn(torch.tensor([[1.0, 0.0]]), bank, torch.tensor([0, 0, 1]), k=1, num_classes=2)
+    knn_result = accuracy_from_scores(knn_scores, torch.tensor([0]))
+    check(passed, "weighted k-NN returns the nearest class", int(knn_result["predictions"][0]) == 0 and knn_result["top1"] == 1.0)
+
+    names = write_proxy_configs(root / "configs")
+    grid = proxy_grid()
+    check(passed, "the proxy grid has 12 distinct runs", names == write_proxy_configs(root / "configs") and len(grid) == 12 and len({setting_tag(row["loss_name"], row["temperature"], row["margin"]) for row in grid}) == 12)
+    sample = _read_config(root / "configs" / "b1_ntxent_t0p07.py")
+    check(
+        passed,
+        "proxy runs share seed, width, batch, recipe, and two epochs",
+        sample["SEED"] == 42 and sample["LATENT_DIM"] == 256 and sample["PROJECTOR_DIM"] == 128 and sample["BATCH_SIZE"] == 256 and sample["NUM_EPOCHS"] == 2 and tuple(sample["AUGMENTATIONS"]) == FULL_RECIPE and sample["LOSS_NAME"] == "nt_xent" and sample["TEMPERATURE"] == 0.07,
+    )
+    for name in names:
+        command_text = " ".join(" ".join(command) for command in proxy_commands(name))
+        if "--test" in command_text or "--split test" in command_text:
+            raise AssertionError(name)
+    check(passed, "proxy commands do not touch the official test split", True)
+    shared_keys = (
+        "MODEL", "DATASET", "LATENT_DIM", "PROJECTOR_DIM", "LEARNING_RATE",
+        "BATCH_SIZE", "NUM_EPOCHS", "SEED", "AUGMENTATIONS", "PRECISION", "ALLOW_TEST",
+    )
+    proxy_rows = [_read_config(root / "configs" / f"{name}.py") for name in names]
+    shared_ok = all(row["ALLOW_TEST"] is False and row["NUM_EPOCHS"] == 2 and row["BATCH_SIZE"] == 256 for row in proxy_rows)
+    shared_ok = shared_ok and all(all(row[key] == proxy_rows[0][key] for key in shared_keys) for row in proxy_rows)
+    check(passed, "all 12 proxy configs share the training budget and forbid the test split", len(proxy_rows) == 12 and shared_ok)
+
+    b2_names = write_ablation_configs(FALLBACK_SELECTION, root / "configs")
+    b2_specs = {ablation_name(row["augmentations"]): row for row in ablation_grid()}
+    b2_rows = {name: _read_config(root / "configs" / f"{name}.py") for name in b2_names}
+    b2_ok = set(b2_names) == set(b2_specs) and len(b2_names) == 11
+    kind_counts = {"single": 0, "pair": 0, "full": 0}
+    for name, spec in b2_specs.items():
+        row = b2_rows[name]
+        kind_counts[spec["kind"]] += 1
+        if tuple(row["AUGMENTATIONS"]) != tuple(spec["augmentations"]) or row["ALLOW_TEST"] is not False:
+            b2_ok = False
+        if row["NUM_EPOCHS"] != 2 or row["BATCH_SIZE"] != 256 or row["LOSS_NAME"] != FALLBACK_SELECTION["loss_name"]:
+            b2_ok = False
+        if row["LATENT_DIM"] != 256 or row["PROJECTOR_DIM"] != 128 or row["SEED"] != 42:
+            b2_ok = False
+    check(
+        passed,
+        "all 11 augmentation configs are the four singles, six pairs, and full recipe",
+        b2_ok and kind_counts == {"single": 4, "pair": 6, "full": 1},
+    )
+    config.load("b1_ntxent_t0p07")
+    refused = False
+    try:
+        config.require_official_test()
+    except PermissionError:
+        refused = True
+    config.ALLOW_TEST = True
+    config.require_official_test()
+    config.ALLOW_TEST = False
+    check(passed, "ALLOW_TEST defaults to closed and can be opened explicitly", refused and config.ALLOW_TEST is False)
+    py = sys.executable
+    refused_commands = True
+    for command in (
+        [py, "evaluate.py", "--config", "b1_ntxent_t0p07", "--protocol", "knn", "--split", "test"],
+        [py, "evaluate.py", "--config", "b1_ntxent_t0p07", "--protocol", "geometry", "--split", "test"],
+        [py, "train.py", "--config", "b1_ntxent_t0p07", "--test"],
+    ):
+        result = subprocess.run(command, cwd=root, capture_output=True, text=True)
+        if result.returncode == 0 or "ALLOW_TEST" not in (result.stdout + result.stderr):
+            refused_commands = False
+    check(passed, "proxy configs cannot run k-NN, geometry, or probe test", refused_commands)
+
+    tied = rank_trials([
+        {"knn_top1": 0.4, "alignment": 0.2, "uniformity": -1.0},
+        {"knn_top1": 0.4, "alignment": 0.2, "uniformity": -2.0},
+        {"knn_top1": 0.5, "alignment": 1.0, "uniformity": 0.0},
+    ])
+    check(passed, "ranking uses k-NN, then alignment, then uniformity", tied[0]["knn_top1"] == 0.5 and rank_trials(tied[1:])[0]["uniformity"] == -2.0)
+
+    fake_winners = {
+        "nt_xent": {"loss_name": "nt_xent", "temperature": 0.10, "margin": 1.0},
+        "nt_logistic": {"loss_name": "nt_logistic", "temperature": 0.20, "margin": 1.0},
+        "triplet": {"loss_name": "triplet", "temperature": 0.10, "margin": 0.5},
+    }
+    follow_dir = root / "checkpoints" / "smoke_configs"
+    shutil.rmtree(follow_dir, ignore_errors=True)
+    full_names = write_full_configs(fake_winners, follow_dir)
+    batch_names = write_batch_configs(fake_winners["nt_xent"], follow_dir)
+    check(passed, "each loss family gets one full retrain", len(full_names) == 3)
+    check(passed, "the batch sweep adds 64, 128, and 512", len(batch_names) == 3 and { _read_config(follow_dir / f"{name}.py")["BATCH_SIZE"] for name in batch_names } == {64, 128, 512})
+    batch_a = _read_config(follow_dir / f"{batch_names[0]}.py")
+    batch_b = _read_config(follow_dir / f"{batch_names[1]}.py")
+    changed = {key for key in batch_a if batch_a[key] != batch_b[key]}
+    check(passed, "batch-sweep configs differ only by batch identity", changed <= {"EXPERIMENT_NAME", "BATCH_SIZE", "CHECKPOINT_DIR", "ENCODER_PATH"})
+    probe_names = list(follow_dir.glob("probe_b1_*.py"))
+    cifar_probes = list(follow_dir.glob("cifar_probe_b1_*.py"))
+    check(passed, "full runs and the batch sweep each get a Tiny-ImageNet probe", len(probe_names) == 6)
+    check(passed, "each full loss gets a CIFAR-100 probe", len(cifar_probes) == 3)
+    probe_settings = [_read_config(path) for path in probe_names]
+    check(
+        passed,
+        "probes share the frozen-head budget",
+        all(item["MODEL"] == "linear_probe" and item["BATCH_SIZE"] == 128 and item["LEARNING_RATE"] == 0.001 and item["NUM_EPOCHS"] == 10 and item["LATENT_DIM"] == 256 for item in probe_settings),
+    )
+    cifar_eval = _read_config(follow_dir / "cifar_eval_b1_full_ntxent_t0p10.py")
+    check(passed, "CIFAR evaluation does not train a new encoder", cifar_eval["EVAL_ONLY"] and cifar_eval["DATASET"] == "cifar100" and cifar_eval["NUM_CLASSES"] == 100)
+    family = winners_by_loss([
+        {"loss_name": "nt_xent", "knn_top1": 0.2, "alignment": 0.0, "uniformity": 0.0, "temperature": 0.07},
+        {"loss_name": "nt_xent", "knn_top1": 0.4, "alignment": 0.0, "uniformity": 0.0, "temperature": 0.5},
+        {"loss_name": "nt_logistic", "knn_top1": 0.3, "alignment": 0.0, "uniformity": 0.0, "temperature": 0.1},
+        {"loss_name": "triplet", "knn_top1": 0.1, "alignment": 0.0, "uniformity": 0.0, "margin": 1.0},
+    ])
+    check(passed, "each loss keeps its own best temperature or margin", family["nt_xent"]["temperature"] == 0.5 and family["nt_logistic"]["temperature"] == 0.1)
+
+    records = []
+    for row in ablation_grid():
+        records.append({
+            "experiment": ablation_name(row["augmentations"]),
+            "augmentations": row["augmentations"],
+            "kind": row["kind"],
+            "knn_top1": 0.2,
+        })
+    for record in records:
+        if record["experiment"] == "b2_crop_jitter":
+            record["knn_top1"] = 0.8
+    table = matrix_rows(records)
+    kinds = [row["kind"] for row in table]
+    figure = follow_dir / "heatmap.png"
+    csv_path = follow_dir / "heatmap.csv"
+    write_heatmap(records, figure, csv_path)
+    check(passed, "the heatmap has 4 singles, 12 symmetric pair cells, and the full recipe", kinds.count("single") == 4 and kinds.count("pair") == 12 and kinds.count("full") == 1 and figure.is_file())
+    check(passed, "ablation ranking picks the best validation k-NN", rank_ablations(records)[0]["experiment"] == "b2_crop_jitter")
+    selected = write_selected_config(rank_ablations(records)[0], {
+        "loss_name": "nt_xent",
+        "temperature": 0.1,
+        "margin": 1.0,
+        "batch_size": 256,
+        "encoder_path": "checkpoints/b1_full_ntxent_t0p10/encoder.pt",
+    }, follow_dir)
+    selected_text = (follow_dir / "b2_selected.py").read_text()
+    check(passed, "the winning cell is retrained with its own ops", selected["EVAL_ONLY"] is False and "crop" in selected_text and "jitter" in selected_text and "grayscale" not in selected_text)
+    full_record = next(record for record in records if record["kind"] == "full")
+    full_record["knn_top1"] = 0.99
+    reused = write_selected_config(rank_ablations(records)[0], {
+        "loss_name": "nt_xent",
+        "temperature": 0.1,
+        "margin": 1.0,
+        "batch_size": 256,
+        "encoder_path": "checkpoints/b1_full_ntxent_t0p10/encoder.pt",
+    }, follow_dir)
+    check(passed, "a full-recipe winner reuses the B1 encoder", reused["EVAL_ONLY"] is True and reused["ENCODER_PATH"] == "checkpoints/b1_full_ntxent_t0p10/encoder.pt")
+    shutil.rmtree(follow_dir)
+
+    datamodule = TinyImageNetDataModule()
+    report = verify_dataset(datamodule)
+    covered = set(datamodule.train_indices) | set(datamodule.val_indices)
+    check(passed, "train size is 90000", report["train_size"] == 90000)
+    check(passed, "validation size is 10000", report["val_size"] == 10000)
+    check(passed, "test size is 10000", report["test_size"] == 10000)
+    check(passed, "train and validation indices do not overlap", report["overlap"] == 0)
+    check(passed, "train and validation partition the original training split", len(covered) == 100000)
+    check(passed, "validation holds out 50 images per class", report["val_count_min"] == 50 and report["val_count_max"] == 50)
+    check(passed, "training batch is RGB 64x64 in [0, 1]", report["sample_shape"][1:] == (3, 64, 64) and report["pixel_min"] >= 0.0 and report["pixel_max"] <= 1.0)
+
+    cifar = CIFAR100DataModule(batch_size=32, seed=config.SEED)
+    cifar.prepare_data()
+    cifar.setup()
+    cifar_batch, _ = next(iter(cifar.val_dataloader()))
+    check(passed, "CIFAR-100 splits are 45000, 5000, and 10000", len(cifar.train_ds) == 45000 and len(cifar.val_ds) == 5000 and len(cifar.test_ds) == 10000)
+    check(passed, "CIFAR-100 batch is RGB 64x64 in [0, 1]", tuple(cifar_batch.shape[1:]) == (3, 64, 64) and float(cifar_batch.min()) >= 0.0 and float(cifar_batch.max()) <= 1.0)
+
+    ckpt_dir = root / "checkpoints" / "smoke"
+    log_dir = root / "tb_logs" / "smoke"
+    shutil.rmtree(ckpt_dir, ignore_errors=True)
+    shutil.rmtree(log_dir, ignore_errors=True)
+    subprocess.run(
+        [
+            sys.executable,
+            "train.py",
+            "--config",
+            "b1_ntxent_t0p07",
+            "--max-epochs",
+            "1",
+            "--limit-train-batches",
+            "1",
+            "--limit-val-batches",
+            "1",
+            "--ckpt-dir",
+            str(ckpt_dir),
+            "--log-dir",
+            str(log_dir),
+            "--accelerator",
+            "cpu",
+            "--precision",
+            "32-true",
+        ],
+        cwd=root,
+        check=True,
+    )
+    ckpt = ckpt_dir / "last.ckpt"
+    check(passed, "train.py writes a checkpoint without replacing the experiment encoder", ckpt.is_file() and not (root / "checkpoints" / "b1_ntxent_t0p07" / "encoder.pt").exists())
+    shutil.rmtree(ckpt_dir)
+    shutil.rmtree(log_dir)
+    print(f"\n{len(passed)} checks passed.")
+
+
+if __name__ == "__main__":
+    main()

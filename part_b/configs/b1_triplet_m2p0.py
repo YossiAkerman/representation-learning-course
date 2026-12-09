@@ -1,0 +1,36 @@
+# B1 proxy. Two epochs on the full training split, batch 256, full SimCLR recipe. Validation k-NN picks the temperature or margin inside this loss.
+
+EXPERIMENT_NAME = 'b1_triplet_m2p0'
+MODEL = 'simclr'
+DATASET = 'tinyimagenet'
+DATASET_NAME = 'zh-plus/tiny-imagenet'
+LATENT_DIM = 256
+PROJECTOR_DIM = 128
+LOSS_NAME = 'triplet'
+TEMPERATURE = 0.1
+MARGIN = 2.0
+AUGMENTATIONS = ('crop', 'flip', 'jitter', 'grayscale', 'blur')
+SELECTION_SOURCE = 'b1_proxy'
+LEARNING_RATE = 0.001
+BATCH_SIZE = 256
+NUM_EPOCHS = 2
+SEED = 42
+NUM_CLASSES = 200
+VAL_PER_CLASS = 50
+NUM_WORKERS = 0
+LABEL_FRACTION = 1.0
+PROXY_PER_CLASS = None
+DATA_DIR = 'dataset/'
+SPLITS_DIR = 'splits'
+ACCELERATOR = 'auto'
+DEVICES = 1
+PRECISION = '16-mixed'
+CHECKPOINT_DIR = 'checkpoints/b1_triplet_m2p0'
+ENCODER_PATH = 'checkpoints/b1_triplet_m2p0/encoder.pt'
+PRETRAINED_ENCODER = None
+LOG_DIR = 'tb_logs'
+RESULTS_DIR = 'results'
+FIGURES_DIR = 'figures'
+KNN_K = 20
+EVAL_ONLY = False
+ALLOW_TEST = False
