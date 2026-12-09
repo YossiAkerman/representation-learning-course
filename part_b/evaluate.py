@@ -2,8 +2,9 @@
 
 k-NN uses clean images, cosine similarity of L2-normalized h, k = 20, and
 votes weighted by cosine values clamped at 0. The bank is the labeled
-training split. Geometry is alignment of two augmented views, plus uniformity
-and per-dimension std of the clean validation embeddings.
+training set after the proxy subset, so a B1 proxy bank is those 4,000
+images and a full run uses all 90,000. Geometry is alignment of two augmented
+views, plus uniformity and per-dimension std of the clean validation embeddings.
 """
 
 import argparse

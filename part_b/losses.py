@@ -67,23 +67,39 @@ def nt_xent_loss(z1, z2, temperature):
 
 
 def nt_logistic_loss(z1, z2, temperature):
-    """Binary logistic loss on the same pairs as NT-Xent.
+    """Assignment NT-Logistic. The positive term is not diluted by the negatives.
 
-    The matching view is a positive label. Every other row, except the vector
-    itself, is a negative label. Temperature scales the cosine logit. There
-    is no margin. The result is the mean binary cross-entropy over those pairs.
+    Stack the L2-normalized views as [z1; z2]. s is cosine similarity and tau
+    is the temperature. Anchor i has positive j, the other view of the same
+    image. N(i) is the other 2N - 2 views. Self and the positive are excluded.
+
+    The assignment objective for one anchor is
+
+        L_i = -log sigmoid(s_ij / tau)
+              - mean_{k in N(i)} log sigmoid(-s_ik / tau)
+
+    The positive binary term is computed once. The negative terms are averaged
+    first, and the two results are added with coefficient 1. The returned loss
+    is the mean of L_i over anchors. Both terms use BCE-with-logits, which is
+    the stable softplus form of those logs. There is no margin.
     """
     if temperature <= 0:
         raise ValueError("temperature must be positive")
     z1, z2 = _unit_pair(z1, z2)
-    out = torch.cat([z1, z2], dim=0)  # [2N, D]
-    logits = torch.mm(out, out.t()) / temperature
-    positive = torch.zeros(out.shape[0], out.shape[0], device=logits.device, dtype=torch.bool)
-    index = torch.arange(out.shape[0], device=logits.device)
-    positive[index, positive_index(z1.shape[0], device=logits.device)] = True
-    # Same 2N - 1 other views as NT-Xent. One of them is the positive label.
-    keep = ~torch.eye(out.shape[0], device=logits.device, dtype=torch.bool)
-    return F.binary_cross_entropy_with_logits(logits[keep], positive[keep].float())
+    views = torch.cat([z1, z2], dim=0)  # [2N, D]
+    logits = torch.mm(views, views.t()) / temperature
+    n_images = z1.shape[0]
+    index = torch.arange(views.shape[0], device=views.device)
+    positive_logit = logits[index, positive_index(n_images, device=views.device)]
+    positive_bce = F.binary_cross_entropy_with_logits(
+        positive_logit, torch.ones_like(positive_logit), reduction="none"
+    )
+    negative_bce = F.binary_cross_entropy_with_logits(
+        logits, torch.zeros_like(logits), reduction="none"
+    )
+    kept = negative_mask(n_images, device=views.device)
+    negative_mean = negative_bce.masked_fill(~kept, 0).sum(dim=1) / kept.sum(dim=1)
+    return (positive_bce + negative_mean).mean()
 
 
 def triplet_loss(z1, z2, margin):

@@ -5,6 +5,7 @@ one-batch training run do. This file does not train the 12 proxy models.
 """
 
 import importlib.util
+import math
 import shutil
 import subprocess
 import sys
@@ -32,12 +33,13 @@ from augmentations import (
     build_view_transform,
     resolve_augmentations,
 )
-from datamodule import CIFAR100DataModule, TinyImageNetDataModule, TwoViewDataset, verify_dataset
-from evaluate import accuracy_from_scores, weighted_knn
+from datamodule import CIFAR100DataModule, TinyImageNetDataModule, TwoViewDataset, class_counts, verify_dataset
+from evaluate import _unshuffled_loader, accuracy_from_scores, weighted_knn
 from losses import negative_mask, nt_logistic_loss, nt_xent_loss, positive_index, triplet_loss
 from metrics import alignment, collapse_std, uniformity
 from model import EncoderClassifier, SimCLR, build_encoder
 from search import (
+    PROXY_PER_CLASS,
     proxy_commands,
     proxy_grid,
     rank_trials,
@@ -80,24 +82,81 @@ def _naive_nt_xent(z1, z2, temperature):
     return total / out.shape[0]
 
 
-def _naive_nt_logistic(z1, z2, temperature):
-    """One binary term per other view. The partner is the only positive label."""
+def _assignment_nt_logistic(z1, z2, temperature):
+    """One positive BCE plus the mean of the 2N-2 negative BCE terms, per anchor."""
     z1 = F.normalize(z1.float(), dim=-1)
     z2 = F.normalize(z2.float(), dim=-1)
-    out = torch.cat([z1, z2], dim=0)
-    sim = torch.mm(out, out.t()) / temperature
+    views = torch.cat([z1, z2], dim=0)
+    similarity = torch.mm(views, views.t())
     n_images = z1.shape[0]
-    losses = []
-    for anchor in range(out.shape[0]):
-        positive = int(positive_index(n_images)[anchor])
-        for column in range(out.shape[0]):
-            if column == anchor:
+    anchor_losses = []
+    for anchor in range(views.shape[0]):
+        positive = (anchor + n_images) % (2 * n_images)
+        positive_bce = F.binary_cross_entropy_with_logits(
+            similarity[anchor, positive] / temperature,
+            similarity.new_tensor(1.0),
+        )
+        negatives = []
+        for other in range(views.shape[0]):
+            if other == anchor or other == positive:
                 continue
-            target = 1.0 if column == positive else 0.0
-            losses.append(F.binary_cross_entropy_with_logits(sim[anchor, column], sim.new_tensor(target)))
-    if len(losses) != out.shape[0] * (out.shape[0] - 1):
-        raise AssertionError("NT-Logistic did not score every non-self pair")
-    return torch.stack(losses).mean()
+            negatives.append(
+                F.binary_cross_entropy_with_logits(
+                    similarity[anchor, other] / temperature,
+                    similarity.new_tensor(0.0),
+                )
+            )
+        if len(negatives) != 2 * n_images - 2:
+            raise AssertionError("NT-Logistic did not keep 2N-2 negatives")
+        anchor_losses.append(positive_bce + torch.stack(negatives).mean())
+    return torch.stack(anchor_losses).mean()
+
+
+def _flat_pair_logistic(z1, z2, temperature):
+    """Mean of every non-self BCE term. This is the weighting the assignment rejects."""
+    z1 = F.normalize(z1.float(), dim=-1)
+    z2 = F.normalize(z2.float(), dim=-1)
+    views = torch.cat([z1, z2], dim=0)
+    logits = torch.mm(views, views.t()) / temperature
+    n_images = z1.shape[0]
+    terms = []
+    for anchor in range(views.shape[0]):
+        positive = (anchor + n_images) % (2 * n_images)
+        for other in range(views.shape[0]):
+            if other == anchor:
+                continue
+            target = 1.0 if other == positive else 0.0
+            terms.append(F.binary_cross_entropy_with_logits(logits[anchor, other], logits.new_tensor(target)))
+    return torch.stack(terms).mean()
+
+
+def _hand_cosine_logistic():
+    """Literal cosines for rows (1,0), (1,0), (1,0), (0,1) at temperature 1.
+
+    Uses math.log only. It does not call the loss or binary_cross_entropy_with_logits.
+    -log sigmoid(x) = softplus(-x) and -log sigmoid(-x) = softplus(x).
+    """
+    rows = ((1.0, 0.0), (1.0, 0.0), (1.0, 0.0), (0.0, 1.0))
+
+    def cosine(left, right):
+        return rows[left][0] * rows[right][0] + rows[left][1] * rows[right][1]
+
+    def softplus(value):
+        if value >= 0:
+            return value + math.log1p(math.exp(-value))
+        return math.log1p(math.exp(value))
+
+    anchor_losses = []
+    for anchor in range(4):
+        positive = (anchor + 2) % 4
+        positive_term = softplus(-cosine(anchor, positive))
+        negatives = [
+            softplus(cosine(anchor, other))
+            for other in range(4)
+            if other != anchor and other != positive
+        ]
+        anchor_losses.append(positive_term + sum(negatives) / len(negatives))
+    return sum(anchor_losses) / len(anchor_losses)
 
 
 def _hand_cosine_triplet(z1, z2, margin):
@@ -164,9 +223,22 @@ def main():
         )
         check(
             passed,
-            f"NT-Logistic at temperature {temperature} matches the explicit pairs",
-            torch.allclose(nt_logistic_loss(fixed_z1, fixed_z2, temperature), _naive_nt_logistic(fixed_z1, fixed_z2, temperature), atol=1e-5),
+            f"NT-Logistic at temperature {temperature} matches the anchor weighting",
+            torch.allclose(nt_logistic_loss(fixed_z1, fixed_z2, temperature), _assignment_nt_logistic(fixed_z1, fixed_z2, temperature), atol=1e-5),
         )
+    hand_rows = torch.tensor([[1.0, 0.0], [1.0, 0.0]])
+    hand_other = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
+    hand_logistic = nt_logistic_loss(hand_rows, hand_other, 1.0)
+    check(
+        passed,
+        "the hand-computed NT-Logistic value matches the cosine formula",
+        torch.allclose(hand_logistic, torch.tensor(_hand_cosine_logistic()), atol=1e-6),
+    )
+    check(
+        passed,
+        "NT-Logistic does not average the positive term with every negative",
+        not torch.allclose(hand_logistic, _flat_pair_logistic(hand_rows, hand_other, 1.0)),
+    )
     check(
         passed,
         "temperature scaling changes the NT-Xent value",
@@ -337,11 +409,15 @@ def main():
     shared_keys = (
         "MODEL", "DATASET", "LATENT_DIM", "PROJECTOR_DIM", "LEARNING_RATE",
         "BATCH_SIZE", "NUM_EPOCHS", "SEED", "AUGMENTATIONS", "PRECISION", "ALLOW_TEST",
+        "PROXY_PER_CLASS", "SPLITS_DIR", "NUM_CLASSES", "VAL_PER_CLASS",
     )
     proxy_rows = [_read_config(root / "configs" / f"{name}.py") for name in names]
-    shared_ok = all(row["ALLOW_TEST"] is False and row["NUM_EPOCHS"] == 2 and row["BATCH_SIZE"] == 256 for row in proxy_rows)
+    shared_ok = all(
+        row["ALLOW_TEST"] is False and row["NUM_EPOCHS"] == 2 and row["BATCH_SIZE"] == 256 and row["PROXY_PER_CLASS"] == 20
+        for row in proxy_rows
+    )
     shared_ok = shared_ok and all(all(row[key] == proxy_rows[0][key] for key in shared_keys) for row in proxy_rows)
-    check(passed, "all 12 proxy configs share the training budget and forbid the test split", len(proxy_rows) == 12 and shared_ok)
+    check(passed, "all 12 proxy configs share the 4,000-image subset and forbid the test split", len(proxy_rows) == 12 and shared_ok and PROXY_PER_CLASS == 20)
 
     b2_names = write_ablation_configs(FALLBACK_SELECTION, root / "configs")
     b2_specs = {ablation_name(row["augmentations"]): row for row in ablation_grid()}
@@ -354,6 +430,8 @@ def main():
         if tuple(row["AUGMENTATIONS"]) != tuple(spec["augmentations"]) or row["ALLOW_TEST"] is not False:
             b2_ok = False
         if row["NUM_EPOCHS"] != 2 or row["BATCH_SIZE"] != 256 or row["LOSS_NAME"] != FALLBACK_SELECTION["loss_name"]:
+            b2_ok = False
+        if row["PROXY_PER_CLASS"] is not None:
             b2_ok = False
         if row["LATENT_DIM"] != 256 or row["PROJECTOR_DIM"] != 128 or row["SEED"] != 42:
             b2_ok = False
@@ -400,8 +478,18 @@ def main():
     shutil.rmtree(follow_dir, ignore_errors=True)
     full_names = write_full_configs(fake_winners, follow_dir)
     batch_names = write_batch_configs(fake_winners["nt_xent"], follow_dir)
-    check(passed, "each loss family gets one full retrain", len(full_names) == 3)
-    check(passed, "the batch sweep adds 64, 128, and 512", len(batch_names) == 3 and { _read_config(follow_dir / f"{name}.py")["BATCH_SIZE"] for name in batch_names } == {64, 128, 512})
+    full_rows = [_read_config(follow_dir / f"{name}.py") for name in full_names]
+    check(
+        passed,
+        "each loss family gets one full retrain on all 90,000 images",
+        len(full_names) == 3 and all(row["PROXY_PER_CLASS"] is None and row["NUM_EPOCHS"] == 10 for row in full_rows),
+    )
+    batch_rows = [_read_config(follow_dir / f"{name}.py") for name in batch_names]
+    check(
+        passed,
+        "the batch sweep adds 64, 128, and 512 on the full training split",
+        len(batch_names) == 3 and {row["BATCH_SIZE"] for row in batch_rows} == {64, 128, 512} and all(row["PROXY_PER_CLASS"] is None for row in batch_rows),
+    )
     batch_a = _read_config(follow_dir / f"{batch_names[0]}.py")
     batch_b = _read_config(follow_dir / f"{batch_names[1]}.py")
     changed = {key for key in batch_a if batch_a[key] != batch_b[key]}
@@ -475,6 +563,37 @@ def main():
     check(passed, "train and validation partition the original training split", len(covered) == 100000)
     check(passed, "validation holds out 50 images per class", report["val_count_min"] == 50 and report["val_count_max"] == 50)
     check(passed, "training batch is RGB 64x64 in [0, 1]", report["sample_shape"][1:] == (3, 64, 64) and report["pixel_min"] >= 0.0 and report["pixel_max"] <= 1.0)
+
+    proxy_data = TinyImageNetDataModule(batch_size=256, seed=42, proxy_per_class=20, two_views=True, view_transform=ContrastiveTransformations(build_view_transform(("flip",))))
+    proxy_data.prepare_data()
+    proxy_data.setup()
+    proxy_again = TinyImageNetDataModule(batch_size=256, seed=42, proxy_per_class=20)
+    proxy_again.setup()
+    proxy_counts = class_counts(proxy_data.train_labels, 200)
+    train_loader = proxy_data.train_dataloader()
+    train_base = train_loader.dataset.base
+    bank_loader = _unshuffled_loader(proxy_data, proxy_data.train_ds)
+    proxy_train_ids = [int(index) for index in proxy_data.train_indices]
+    check(
+        passed,
+        "the proxy training set has 4,000 unique images, 20 from each class",
+        len(proxy_train_ids) == 4000 and len(set(proxy_train_ids)) == 4000 and int(proxy_counts.min()) == 20 and int(proxy_counts.max()) == 20,
+    )
+    check(
+        passed,
+        "the proxy training loader draws those 4,000 images and validation stays at 10,000",
+        len(train_loader.dataset) == 4000 and list(train_base.indices) == proxy_train_ids and len(proxy_data.val_ds) == 10000 and proxy_data.val_indices == datamodule.val_indices,
+    )
+    check(
+        passed,
+        "the k-NN bank is exactly the proxy training images",
+        list(bank_loader.dataset.indices) == proxy_train_ids and len(bank_loader.dataset) == 4000 and not bank_loader.drop_last,
+    )
+    check(
+        passed,
+        "every proxy config resolves the same seed-42 subset inside the 90,000",
+        proxy_again.train_indices == proxy_data.train_indices and set(proxy_train_ids) <= set(datamodule.train_indices) and set(proxy_train_ids).isdisjoint(datamodule.val_indices),
+    )
 
     cifar = CIFAR100DataModule(batch_size=32, seed=config.SEED)
     cifar.prepare_data()

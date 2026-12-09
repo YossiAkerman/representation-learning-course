@@ -1,4 +1,4 @@
-# B1 proxy. Two epochs on the full training split, batch 256, full SimCLR recipe. Validation k-NN picks the temperature or margin inside this loss.
+# B1 proxy. Two epochs on 20 Tiny-ImageNet images per class (4,000 training images, seed 42), batch 256, full SimCLR recipe. Validation stays the 10,000-image holdout. Validation k-NN picks the temperature or margin inside this loss.
 
 EXPERIMENT_NAME = 'b1_ntxent_t0p10'
 MODEL = 'simclr'
@@ -19,7 +19,7 @@ NUM_CLASSES = 200
 VAL_PER_CLASS = 50
 NUM_WORKERS = 0
 LABEL_FRACTION = 1.0
-PROXY_PER_CLASS = None
+PROXY_PER_CLASS = 20
 DATA_DIR = 'dataset/'
 SPLITS_DIR = 'splits'
 ACCELERATOR = 'auto'

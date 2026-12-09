@@ -22,6 +22,7 @@ SWEEP_BATCHES = (64, 128, 512)
 PROBE_BATCH = 128
 PROBE_LR = 0.001
 PROXY_EPOCHS = 2
+PROXY_PER_CLASS = 20
 FULL_EPOCHS = 10
 
 _BASE = {
@@ -137,7 +138,8 @@ def write_config(path, values, comment):
     path.write_text(render_config(values, comment))
 
 
-def _pretrain_values(name, loss_name, temperature, margin, epochs, batch_size, comment_source):
+def _pretrain_values(name, loss_name, temperature, margin, epochs, batch_size, comment_source, proxy_per_class):
+    """proxy_per_class is 20 on a B1 proxy and None on a full retrain."""
     return experiment_settings(
         EXPERIMENT_NAME=name,
         MODEL="simclr",
@@ -153,6 +155,7 @@ def _pretrain_values(name, loss_name, temperature, margin, epochs, batch_size, c
         LEARNING_RATE=0.001,
         EVAL_ONLY=False,
         PRETRAINED_ENCODER=None,
+        PROXY_PER_CLASS=proxy_per_class,
     )
 
 
@@ -171,11 +174,14 @@ def write_proxy_configs(directory):
             PROXY_EPOCHS,
             COMPARE_BATCH,
             "b1_proxy",
+            PROXY_PER_CLASS,
         )
         write_config(
             directory / f"{name}.py",
             values,
-            "B1 proxy. Two epochs on the full training split, batch 256, full SimCLR recipe. "
+            "B1 proxy. Two epochs on 20 Tiny-ImageNet images per class "
+            "(4,000 training images, seed 42), batch 256, full SimCLR recipe. "
+            "Validation stays the 10,000-image holdout. "
             "Validation k-NN picks the temperature or margin inside this loss.",
         )
         written.append(name)
@@ -197,6 +203,7 @@ def write_full_configs(winners, directory):
             FULL_EPOCHS,
             COMPARE_BATCH,
             "b1_full",
+            None,
         )
         write_config(
             directory / f"{name}.py",
@@ -225,6 +232,7 @@ def write_batch_configs(winner, directory):
             FULL_EPOCHS,
             batch_size,
             "b1_batch",
+            None,
         )
         write_config(
             directory / f"{name}.py",

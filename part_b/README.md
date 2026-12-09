@@ -17,7 +17,13 @@ Every comparable pretraining run uses latent size 256, a projection head of widt
 
 `python search.py --configs-only` writes the 12 proxy configs. `python search.py` trains them and writes `results/b1_trials.csv` plus the three 10-epoch configs.
 
-The grid is NT-Xent and NT-Logistic at temperatures 0.07, 0.10, 0.20, and 0.50, and the margin triplet at margins 0.2, 0.5, 1.0, and 2.0. Batch size is 256. The view is the full SimCLR recipe.
+The grid is NT-Xent and NT-Logistic at temperatures 0.07, 0.10, 0.20, and 0.50, and the margin triplet at margins 0.2, 0.5, 1.0, and 2.0. Batch size is 256. The view is the full SimCLR recipe. Each proxy config sets `PROXY_PER_CLASS = 20`: seed 42 keeps 20 training images from each of the 200 classes (4,000 images) and trains for two epochs. Validation stays the full 10,000-image holdout. The k-NN bank is that same 4,000-image subset. A full retrain sets `PROXY_PER_CLASS = None` and uses all 90,000 training images.
+
+NT-Logistic uses cosine similarity s of L2-normalized projection vectors and temperature tau. For anchor i with positive j and negatives N(i),
+
+L_i = -log sigmoid(s_ij / tau) - mean_{k in N(i)} log sigmoid(-s_ik / tau)
+
+N(i) is the other 2N − 2 views. The positive term is computed once, the negative terms are averaged, and those two results are added with coefficient 1. The training loss is the mean of L_i. Averaging every pair together would give the positive term weight 1 / (2N − 1).
 
 The margin triplet uses cosine similarity s of L2-normalized projection vectors. For anchor i with positive j and negatives N(i),
 
