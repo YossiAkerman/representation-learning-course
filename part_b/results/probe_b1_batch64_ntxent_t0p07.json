@@ -1,0 +1,34 @@
+{
+  "experiment": "probe_b1_batch64_ntxent_t0p07",
+  "model": "linear_probe",
+  "dataset": "tinyimagenet",
+  "loss_name": "nt_xent",
+  "temperature": 0.07,
+  "margin": 1.0,
+  "augmentations": [
+    "crop",
+    "flip",
+    "jitter",
+    "grayscale",
+    "blur"
+  ],
+  "latent_dim": 256,
+  "projector_dim": 128,
+  "learning_rate": 0.001,
+  "epochs": 10,
+  "batch_size": 128,
+  "seed": 42,
+  "allow_test": false,
+  "metrics": {
+    "train_loss": 5.087700366973877,
+    "train_loss_step": 5.218017578125,
+    "train_accuracy": 0.09929999709129333,
+    "train_accuracy_step": 0.0625,
+    "val_loss": 5.34738302230835,
+    "val_accuracy": 0.09399999678134918,
+    "val_top5": 0.24310000240802765,
+    "train_loss_epoch": 5.087700366973877,
+    "train_accuracy_epoch": 0.09929999709129333,
+    "train_top5": 0.26508888602256775
+  }
+}

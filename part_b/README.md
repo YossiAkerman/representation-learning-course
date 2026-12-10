@@ -31,7 +31,7 @@ L_i = (1 / |N(i)|) * sum_{k in N(i)} max(0, s_ik - s_ij + m)
 
 N(i) is the other 2N − 2 views. The training loss is the mean of L_i. Squared Euclidean distance is not used, and temperature is not used. The lecture triplet is different: it anchors only the first view, uses only cross-view negatives, and hinges squared Euclidean distance. Reported alignment, uniformity, and per-dimension standard deviation are on L2-normalized projection vectors. The same three numbers on the encoder are logged with an `_h` suffix. Uniformity is one log-mean-exp; if the set has more than 2,048 vectors, one seeded subset of that size is used.
 
-`ALLOW_TEST` is false on every proxy and ablation config. Official test commands fail until a config chosen from validation sets `ALLOW_TEST = True`.
+`ALLOW_TEST` is false on every config. A normal train or evaluate command cannot open the official test split. The only opt-in is `PART_B_OFFICIAL_TEST=1` together with `python official_test.py --confirm-official-test`.
 
 ```bash
 python train.py --config b1_full_ntxent_t0p10
@@ -77,7 +77,7 @@ python train.py --config cifar_probe_b2_selected
 python evaluate.py --config cifar_eval_b2_selected --protocol knn --split val
 ```
 
-If the full recipe wins the heatmap, `b2_selected` points at the B1 encoder and does not train again. `--configs-only` before B1 finishes writes the matrix with NT-Xent, temperature 0.10, and batch 256, and records that fallback in `SELECTION_SOURCE`. Run it again after `--select` so the cells use the winning loss.
+The 11 cells are the two-epoch validation matrix. They were trained with NT-Xent, temperature 0.07, and batch size 64. They are not the final comparison. The 10-epoch Full SimCLR baseline is `b1_batch64_ntxent_t0p07`, encoder `checkpoints/b1_batch64_ntxent_t0p07/encoder.pt`. The 10-epoch Crop Only model is `b2_selected`, encoder `checkpoints/b2_selected/encoder.pt`. Both use that same loss, temperature, and batch size. `--configs-only` before B1 finishes writes the matrix with the fallback settings. Run it again after `--select` so a new matrix uses the winning loss. Do not use that fallback to describe the cells that already finished.
 
 ## Official test
 
@@ -88,7 +88,7 @@ python official_test.py
 PART_B_OFFICIAL_TEST=1 python official_test.py --confirm-official-test
 ```
 
-The second command is the opt-in. Test files are written to `results/official_test/`, separate from the validation JSON. The manifest is `official_test_manifest.json`.
+The second command is the opt-in. Test files are written to `results/official_test/`, separate from the validation JSON. The manifest is `official_test_manifest.json`. Its B2 comparison is the two 10-epoch encoders above. The two-epoch cells stay in the manifest as validation evidence and have no test command. Each test command is started with the same Python interpreter that launched `official_test.py`. The Tiny-ImageNet probe `probe_b1_batch64_ntxent_t0p07` is included when `checkpoints/probe_b1_batch64_ntxent_t0p07/last.ckpt` is a frozen probe of the batch-64 encoder. A missing checkpoint leaves that one entry blocked.
 
 ## Where the files are
 

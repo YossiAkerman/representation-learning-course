@@ -1,0 +1,9 @@
+{
+  "experiment": "b1_full_triplet_m1p0",
+  "protocol": "knn",
+  "dataset": "tinyimagenet",
+  "split": "test",
+  "label_fraction": 100,
+  "top1": 0.0846,
+  "top5": 0.2098
+}

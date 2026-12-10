@@ -1,4 +1,4 @@
-# B2 ablation cell. Two epochs. Loss settings source: fallback_until_b1_selected.
+# B2 two-epoch ablation. Trained at NT-Xent temperature 0.07 and batch 64. Validation evidence, not the 10-epoch comparison.
 
 EXPERIMENT_NAME = 'b2_flip_jitter'
 MODEL = 'simclr'
@@ -7,12 +7,12 @@ DATASET_NAME = 'zh-plus/tiny-imagenet'
 LATENT_DIM = 256
 PROJECTOR_DIM = 128
 LOSS_NAME = 'nt_xent'
-TEMPERATURE = 0.1
+TEMPERATURE = 0.07
 MARGIN = 1.0
 AUGMENTATIONS = ('flip', 'jitter')
-SELECTION_SOURCE = 'fallback_until_b1_selected'
+SELECTION_SOURCE = 'b1_selected'
 LEARNING_RATE = 0.001
-BATCH_SIZE = 256
+BATCH_SIZE = 64
 NUM_EPOCHS = 2
 SEED = 42
 NUM_CLASSES = 200

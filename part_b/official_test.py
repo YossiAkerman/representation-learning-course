@@ -14,6 +14,7 @@ import argparse
 import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -118,79 +119,19 @@ PROTOCOL = [
         ],
     ),
     pretrain(
-        "B1 selected NT-Xent, batch 64",
+        "B2 Full SimCLR baseline and B1 selected NT-Xent, batch 64, 10 epochs",
         "b1_batch64_ntxent_t0p07",
         "checkpoints/b1_batch64_ntxent_t0p07/encoder.pt",
         expected("nt_xent", 0.07, 1.0, 64, 10, FULL_RECIPE),
         [
             evaluation("tinyimagenet", "knn", "b1_batch64_ntxent_t0p07"),
-            evaluation(
-                "tinyimagenet",
-                "linear_probe",
-                None,
-                "No Tiny-ImageNet probe checkpoint exists for b1_batch64_ntxent_t0p07. "
-                "The batch-256 probe is not used in its place.",
-            ),
+            evaluation("tinyimagenet", "linear_probe", "probe_b1_batch64_ntxent_t0p07"),
             evaluation("cifar100", "knn", "cifar_eval_b1_batch64_ntxent_t0p07"),
             evaluation("cifar100", "linear_probe", "cifar_probe_b1_batch64_ntxent_t0p07"),
         ],
     ),
     pretrain(
-        "B2 Crop Only, batch 64, 2 epochs",
-        "b2_crop",
-        "checkpoints/b2_crop/encoder.pt",
-        expected("nt_xent", 0.07, 1.0, 64, 2, CROP_ONLY),
-        [
-            evaluation("tinyimagenet", "knn", "b2_crop"),
-            evaluation(
-                "tinyimagenet",
-                "linear_probe",
-                None,
-                "No Tiny-ImageNet linear probe was trained for b2_crop.",
-            ),
-            evaluation(
-                "cifar100",
-                "knn",
-                None,
-                "No CIFAR-100 k-NN config exists for b2_crop. cifar_eval_b2_selected points at the 10-epoch crop encoder and is not substituted.",
-            ),
-            evaluation(
-                "cifar100",
-                "linear_probe",
-                None,
-                "No CIFAR-100 linear probe was trained for b2_crop.",
-            ),
-        ],
-    ),
-    pretrain(
-        "B2 Full SimCLR, batch 64, 2 epochs",
-        "b2_full",
-        "checkpoints/b2_full/encoder.pt",
-        expected("nt_xent", 0.07, 1.0, 64, 2, FULL_RECIPE),
-        [
-            evaluation("tinyimagenet", "knn", "b2_full"),
-            evaluation(
-                "tinyimagenet",
-                "linear_probe",
-                None,
-                "No Tiny-ImageNet linear probe was trained for b2_full.",
-            ),
-            evaluation(
-                "cifar100",
-                "knn",
-                None,
-                "No CIFAR-100 k-NN config exists for b2_full. The batch-64 NT-Xent CIFAR config belongs to the 10-epoch B1 model and is not substituted.",
-            ),
-            evaluation(
-                "cifar100",
-                "linear_probe",
-                None,
-                "No CIFAR-100 linear probe was trained for b2_full.",
-            ),
-        ],
-    ),
-    pretrain(
-        "B2 Crop Only retrain, batch 64, 10 epochs",
+        "B2 Crop Only, batch 64, 10 epochs",
         "b2_selected",
         "checkpoints/b2_selected/encoder.pt",
         expected("nt_xent", 0.07, 1.0, 64, 10, CROP_ONLY),
@@ -204,13 +145,19 @@ PROTOCOL = [
 ]
 
 
+def test_argv(config_name, protocol):
+    """The process the runner starts. argv[0] is the interpreter that launched this file."""
+    if protocol == "knn":
+        return [sys.executable, "evaluate.py", "--config", config_name, "--protocol", "knn", "--split", "test"]
+    if protocol == "linear_probe":
+        return [sys.executable, "train.py", "--config", config_name, "--test"]
+    raise ValueError(f"No official-test command for protocol {protocol!r}")
+
+
 def shell_command(config_name, protocol):
     """Exact command. The environment variable is the opt-in; the config stays closed."""
-    if protocol == "knn":
-        script = f"evaluate.py --config {config_name} --protocol knn --split test"
-    else:
-        script = f"train.py --config {config_name} --test"
-    return f"{config._OFFICIAL_TEST_ENV}=1 python {script}"
+    argv = " ".join(shlex.quote(part) for part in test_argv(config_name, protocol))
+    return f"{config._OFFICIAL_TEST_ENV}=1 {argv}"
 
 
 def output_for(config_name, protocol):
@@ -227,6 +174,74 @@ def validation_output(config_name, protocol):
     return f"results/{config_name}.json"
 
 
+def output_matches_writer(config_name, protocol, declared):
+    """The path evaluate.py or train.py would write, without opening the test split."""
+    loaded = read_config(config_name)
+    if loaded is None or loaded.get("PROXY_PER_CLASS") or loaded.get("EXPERIMENT_NAME") != config_name:
+        return False
+    results_dir = loaded.get("RESULTS_DIR", "results")
+    if protocol == "knn":
+        filename = f"{config_name}_knn_test_f100.json"
+    elif protocol == "linear_probe":
+        filename = f"{config_name}_test.json"
+    else:
+        return False
+    return declared == f"{results_dir}/official_test/{filename}"
+
+
+def validation_evidence():
+    """The original two-epoch cells. They stay in the manifest and get no test command."""
+    from ablate import ablation_grid, ablation_name
+
+    rows = []
+    for spec in ablation_grid():
+        name = ablation_name(spec["augmentations"])
+        fit = read_fit(name)
+        loaded = read_config(name)
+        issues = ["Two-epoch ablation. Validation evidence only. No official-test command."]
+        encoder = f"checkpoints/{name}/encoder.pt"
+        if not (ROOT / encoder).is_file():
+            issues.append(f"missing encoder {encoder}")
+        if fit is None:
+            issues.append(f"missing results/{name}.json")
+            loss_name = temperature = margin = batch_size = epochs = None
+            augmentations = list(spec["augmentations"])
+        else:
+            loss_name = fit.get("loss_name")
+            temperature = fit.get("temperature")
+            margin = fit.get("margin")
+            batch_size = fit.get("batch_size")
+            epochs = fit.get("epochs")
+            augmentations = fit.get("augmentations")
+            if epochs != 2 or loss_name != "nt_xent" or temperature != 0.07 or batch_size != 64:
+                issues.append("fit summary is not the two-epoch NT-Xent batch-64 run")
+        if loaded is not None and fit is not None:
+            if loaded.get("TEMPERATURE") != fit.get("temperature") or loaded.get("BATCH_SIZE") != fit.get("batch_size"):
+                issues.append("config temperature or batch size does not match the fit summary")
+            if tuple(loaded.get("AUGMENTATIONS", ())) != tuple(fit.get("augmentations", ())):
+                issues.append("config augmentations do not match the fit summary")
+        rows.append({
+            "stage": "validation",
+            "role": f"B2 two-epoch ablation {name}",
+            "dataset": "tinyimagenet",
+            "protocol": "validation",
+            "config": name,
+            "encoder": encoder,
+            "probe_checkpoint": "",
+            "loss_name": loss_name,
+            "temperature": temperature,
+            "margin": margin,
+            "pretrain_batch_size": batch_size,
+            "pretrain_epochs": epochs,
+            "augmentations": augmentations,
+            "command": "",
+            "output": "",
+            "ready": False,
+            "issues": issues,
+        })
+    return rows
+
+
 def probe_checkpoint_encoder(checkpoint):
     payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
     hyperparameters = payload.get("hyper_parameters", {})
@@ -238,12 +253,13 @@ def build_manifest():
     notes = [
         "ALLOW_TEST remains false in every config. "
         "Official test runs only when PART_B_OFFICIAL_TEST=1 is set.",
-        "The 2-epoch B2 crop and full models are the matched batch-64 pair. "
-        "b2_selected is a separate 10-epoch crop retrain. "
-        "No 10-epoch full-recipe B2 model was trained.",
-        "configs/b2_crop.py and configs/b2_full.py still say temperature 0.1 and batch 256. "
-        "Their fit summaries record temperature 0.07 and batch 64. "
-        "k-NN loads the saved encoder and does not use the stale config values.",
+        "The 10-epoch Full SimCLR baseline is b1_batch64_ntxent_t0p07 "
+        "(checkpoints/b1_batch64_ntxent_t0p07/encoder.pt). "
+        "The 10-epoch Crop Only model is b2_selected "
+        "(checkpoints/b2_selected/encoder.pt). "
+        "Both were pretrained with NT-Xent, temperature 0.07, and batch size 64.",
+        "The original 2-epoch B2 cells remain validation evidence. They are not official-test commands.",
+        "The B1 batch-256 comparison is unchanged: NT-Xent, NT-Logistic, and Margin Triplet.",
     ]
     for model in PROTOCOL:
         fit = read_fit(model["pretrain_fit"])
@@ -291,6 +307,11 @@ def build_manifest():
                         probe_checkpoint = str(checkpoint)
                         if not checkpoint.is_file():
                             issues.append(f"missing probe checkpoint {checkpoint}")
+                            if config_name == "probe_b1_batch64_ntxent_t0p07":
+                                issues.append(
+                                    "configs/probe_b1_batch64_ntxent_t0p07.py exists and points at the batch-64 encoder. "
+                                    "The batch-256 probe is not used in its place."
+                                )
                         else:
                             saved_encoder, frozen, classes = probe_checkpoint_encoder(ROOT / checkpoint)
                             if saved_encoder != model["encoder"]:
@@ -306,27 +327,29 @@ def build_manifest():
                                 )
                     elif loaded.get("MODEL") not in {"simclr", "linear_probe"}:
                         issues.append(f"configs/{config_name}.py cannot run weighted k-NN")
-                    if config_name in {"b2_crop", "b2_full"} and fit is not None:
+                    if loaded.get("EXPERIMENT_NAME") != config_name:
+                        issues.append(
+                            f"configs/{config_name}.py writes results as {loaded.get('EXPERIMENT_NAME')!r}"
+                        )
+                    if fit is not None and config_name == model["pretrain_fit"]:
                         if loaded.get("BATCH_SIZE") != fit.get("batch_size") or loaded.get("TEMPERATURE") != fit.get("temperature"):
                             issues.append(
-                                f"configs/{config_name}.py says batch {loaded.get('BATCH_SIZE')} and "
-                                f"temperature {loaded.get('TEMPERATURE')}; the fit summary says batch "
-                                f"{fit.get('batch_size')} and temperature {fit.get('temperature')}. "
-                                "The saved encoder is still the file this entry loads."
+                                f"configs/{config_name}.py does not match its fit summary"
                             )
-            output = "" if config_name is None else output_for(config_name, spec["protocol"])
+            output = "" if not config_name else output_for(config_name, spec["protocol"])
             if output:
-                if output == validation_output(config_name, spec["protocol"]) or "/official_test/" not in output:
+                if output == validation_output(config_name, spec["protocol"]) or not output.startswith("results/official_test/"):
                     issues.append(f"output path {output} is not separate from validation")
+                if not output_matches_writer(config_name, spec["protocol"], output):
+                    issues.append(f"declared output {output} does not match the test writer")
                 command = shell_command(config_name, spec["protocol"])
-            # The stale B2 config note is not a missing model. Every other issue blocks the command.
-            ready = config_name is not None and not spec["unsupported"] and not any(
-                item for item in issues if "says batch" not in item
-            )
-            if spec["unsupported"] or config_name is None:
+            ready = bool(config_name) and not spec["unsupported"] and not issues
+            if spec["unsupported"] or not config_name or issues:
                 command = ""
+                output = "" if issues or spec["unsupported"] or not config_name else output
                 ready = False
             rows.append({
+                "stage": "official_test",
                 "role": model["role"],
                 "dataset": spec["dataset"],
                 "protocol": spec["protocol"],
@@ -344,6 +367,7 @@ def build_manifest():
                 "ready": ready,
                 "issues": issues,
             })
+    rows.extend(validation_evidence())
     return {
         "allow_test_default": False,
         "opt_in": f"{config._OFFICIAL_TEST_ENV}=1 python official_test.py --confirm-official-test",
@@ -354,20 +378,230 @@ def build_manifest():
 
 
 def print_manifest(manifest):
-    ready = [row for row in manifest["entries"] if row["ready"]]
-    blocked = [row for row in manifest["entries"] if not row["ready"]]
+    official = [row for row in manifest["entries"] if row.get("stage") != "validation"]
+    validation = [row for row in manifest["entries"] if row.get("stage") == "validation"]
+    ready = [row for row in official if row["ready"]]
+    blocked = [row for row in official if not row["ready"]]
     print(f"Ready official-test commands: {len(ready)}")
     for row in ready:
         print(f"  [{row['role']}] {row['dataset']} {row['protocol']}")
         print(f"    {row['command']}")
         print(f"    -> {row['output']}")
-    print(f"\nUnsupported or blocked entries: {len(blocked)}")
+    print(f"\nBlocked official-test entries: {len(blocked)}")
     for row in blocked:
         print(f"  [{row['role']}] {row['dataset']} {row['protocol']}")
         for issue in row["issues"]:
             print(f"    - {issue}")
+    print(f"\nValidation-stage evidence, not official-test commands: {len(validation)}")
+    for row in validation:
+        print(f"  {row['config']}: epochs {row['pretrain_epochs']}, batch {row['pretrain_batch_size']}, temperature {row['temperature']}")
     for note in manifest["notes"]:
         print(f"\nNote: {note}")
+
+
+def check_manifest(manifest):
+    """Confirm identities, output paths, and that no validation cell has a test command."""
+    official = [row for row in manifest["entries"] if row.get("stage") != "validation"]
+    ready = [row for row in official if row["ready"]]
+    blocked = [row for row in official if not row["ready"]]
+    if len(official) != 20:
+        raise SystemExit(f"The official-test manifest has {len(official)} entries, not 20.")
+    full_configs = {
+        "b1_batch64_ntxent_t0p07",
+        "cifar_eval_b1_batch64_ntxent_t0p07",
+        "cifar_probe_b1_batch64_ntxent_t0p07",
+        "probe_b1_batch64_ntxent_t0p07",
+    }
+    full = [row for row in ready if row["config"] in full_configs]
+    crop = [row for row in ready if "b2_selected" in row["config"]]
+    batch256 = {"b1_full_ntxent_t0p07", "b1_full_logistic_t0p07", "b1_full_triplet_m1p0"}
+    covered = {row["encoder"] for row in ready if row["pretrain_batch_size"] == 256}
+    if covered != {f"checkpoints/{name}/encoder.pt" for name in batch256}:
+        raise SystemExit("The batch-256 NT-Xent, NT-Logistic, and Margin Triplet comparison is incomplete.")
+    for row in manifest["entries"]:
+        if row.get("stage") == "validation" and (row["command"] or row["ready"]):
+            raise SystemExit(f"{row['config']} was given an official-test command.")
+        if row["ready"]:
+            if "b2_crop" in row["command"] or " b2_full " in f" {row['command']} ":
+                raise SystemExit("A two-epoch ablation is still an official-test command.")
+            if not output_matches_writer(row["config"], row["protocol"], row["output"]):
+                raise SystemExit(f"{row['command']} does not write {row['output']}")
+            argv = test_argv(row["config"], row["protocol"])
+            if argv[0] != sys.executable or argv[0] in {"python", "python3"}:
+                raise SystemExit(f"{row['config']} does not use the interpreter that launched official_test.py")
+            expected_command = f"{config._OFFICIAL_TEST_ENV}=1 " + " ".join(shlex.quote(part) for part in argv)
+            if row["command"] != expected_command:
+                raise SystemExit(f"{row['config']} command does not match the runner argv")
+            if row["protocol"] == "linear_probe" and "train.py" not in row["command"]:
+                raise SystemExit(f"{row['config']} does not load its probe through train.py --test")
+            if row["protocol"] == "knn" and "evaluate.py" not in row["command"]:
+                raise SystemExit(f"{row['config']} does not use evaluate.py")
+    tiny_probe = [row for row in official if row["config"] == "probe_b1_batch64_ntxent_t0p07"]
+    checkpoint = ROOT / "checkpoints" / "probe_b1_batch64_ntxent_t0p07" / "last.ckpt"
+    if len(tiny_probe) != 1:
+        raise SystemExit("The Tiny-ImageNet probe for b1_batch64_ntxent_t0p07 is missing from the manifest.")
+    present = checkpoint.is_file()
+    require_tiny_probe_state(tiny_probe[0], present, blocked)
+    if present:
+        if blocked or len(ready) != 20 or len(full) != 4 or len(crop) != 4:
+            raise SystemExit("Not every official-test entry is ready.")
+        print("Tiny-ImageNet probe probe_b1_batch64_ntxent_t0p07 is ready.")
+        print("Official-test entries ready: 20. Blocked official-test entries: 0.")
+    print("Manifest identities and output paths match the writers.")
+
+
+def require_tiny_probe_state(row, checkpoint_exists, blocked_rows=()):
+    """A valid checkpoint is ready. A missing checkpoint stays blocked, with no command."""
+    if not checkpoint_exists:
+        if row["ready"] or row["command"] or row not in blocked_rows:
+            raise SystemExit("The missing Tiny-ImageNet probe must stay blocked and have no command.")
+        return
+    if not row["ready"] or not row["command"] or row["issues"]:
+        detail = "; ".join(row["issues"]) or "the checkpoint did not pass validation"
+        raise SystemExit(f"The Tiny-ImageNet probe checkpoint exists but is not ready: {detail}")
+
+
+def check_probe_gate_and_runner():
+    """The missing-checkpoint gate and the runner argv, without starting a test."""
+    blocked = {"ready": False, "command": "", "issues": ["missing probe checkpoint"], "config": "probe_b1_batch64_ntxent_t0p07"}
+    ready = {"ready": True, "command": "present", "issues": [], "config": "probe_b1_batch64_ntxent_t0p07"}
+    require_tiny_probe_state(blocked, False, [blocked])
+    for row, exists in ((ready, False), (blocked, True)):
+        try:
+            require_tiny_probe_state(row, exists, [blocked])
+        except SystemExit:
+            continue
+        raise SystemExit("The Tiny-ImageNet probe gate accepted the wrong state.")
+    recorded = []
+
+    def fake_run(argv, cwd=None, check=None, env=None):
+        recorded.append(list(argv))
+
+    previous = os.environ.get(config._OFFICIAL_TEST_ENV)
+    os.environ[config._OFFICIAL_TEST_ENV] = "1"
+    real_run = subprocess.run
+    try:
+        subprocess.run = fake_run
+        run_ready({
+            "entries": [
+                {"ready": True, "protocol": "linear_probe", "config": "probe_b1_batch64_ntxent_t0p07", "role": "probe", "dataset": "tinyimagenet"},
+                {"ready": False, "protocol": "knn", "config": "b2_crop", "role": "ablation", "dataset": "tinyimagenet"},
+            ]
+        })
+    finally:
+        subprocess.run = real_run
+        if previous is None:
+            os.environ.pop(config._OFFICIAL_TEST_ENV, None)
+        else:
+            os.environ[config._OFFICIAL_TEST_ENV] = previous
+    expected = test_argv("probe_b1_batch64_ntxent_t0p07", "linear_probe")
+    if recorded != [expected] or expected[0] != sys.executable or expected[0] in {"python", "python3"}:
+        raise SystemExit("The runner did not invoke sys.executable for the probe test.")
+    print(f"Runner argv starts with {sys.executable}.")
+
+
+def check_probe_loads_checkpoint():
+    """A probe --test call loads last.ckpt and does not call fit or the test split."""
+    import train
+
+    calls = {}
+
+    class FakeTrainer:
+        def __init__(self, *args, **kwargs):
+            calls["trainer"] = True
+
+        def test(self, model, datamodule=None, ckpt_path=None):
+            calls["test"] = ckpt_path
+            calls["frozen"] = bool(model.freeze_encoder) and all(
+                not parameter.requires_grad for parameter in model.encoder.parameters()
+            )
+            calls["datamodule_setup"] = hasattr(datamodule, "setup") and datamodule.setup is None
+            return []
+
+        def fit(self, *args, **kwargs):
+            raise AssertionError("train.py --test called fit")
+
+    class SentinelData:
+        setup = None
+
+        def prepare_data(self):
+            raise AssertionError("prepare_data was called")
+
+    real_trainer = train.pl.Trainer
+    real_logger = train.TensorBoardLogger
+    real_data = train.build_datamodule
+    real_summary = train._write_test_summary
+    previous = os.environ.get(config._OFFICIAL_TEST_ENV)
+    os.environ[config._OFFICIAL_TEST_ENV] = "1"
+    try:
+        train.pl.Trainer = FakeTrainer
+        train.TensorBoardLogger = lambda *args, **kwargs: None
+        train.build_datamodule = lambda: SentinelData()
+        train._write_test_summary = lambda results: calls.__setitem__("summary", results)
+        config.load("probe_b1_full_ntxent_t0p07")
+        args = argparse.Namespace(
+            test=True,
+            resume=False,
+            max_epochs=None,
+            limit_train_batches=1.0,
+            limit_val_batches=1.0,
+            ckpt_dir=config.CHECKPOINT_DIR,
+            log_dir=config.LOG_DIR,
+            accelerator="cpu",
+            precision="32-true",
+        )
+        train.run(args)
+    finally:
+        train.pl.Trainer = real_trainer
+        train.TensorBoardLogger = real_logger
+        train.build_datamodule = real_data
+        train._write_test_summary = real_summary
+        if previous is None:
+            os.environ.pop(config._OFFICIAL_TEST_ENV, None)
+        else:
+            os.environ[config._OFFICIAL_TEST_ENV] = previous
+    expected = "checkpoints/probe_b1_full_ntxent_t0p07/last.ckpt"
+    loaded = Path(calls.get("test") or "")
+    if loaded != Path(expected) or not (ROOT / expected).is_file() or not calls.get("frozen") or "summary" not in calls:
+        raise SystemExit("train.py --test did not load the frozen probe checkpoint.")
+    print(f"Probe --test loads {expected} and does not call fit.")
+
+
+def check_guard():
+    """Without the opt-in, evaluate.py and the runner refuse before any test command."""
+    env = os.environ.copy()
+    env.pop(config._OFFICIAL_TEST_ENV, None)
+    result = subprocess.run(
+        [sys.executable, "evaluate.py", "--config", "b1_full_ntxent_t0p07", "--protocol", "knn", "--split", "test"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    message = result.stdout + result.stderr
+    if result.returncode == 0 or "ALLOW_TEST" not in message or "Saved" in message:
+        raise SystemExit("evaluate.py --split test ran without the official-test opt-in.")
+    previous = os.environ.pop(config._OFFICIAL_TEST_ENV, None)
+    try:
+        config.load("b1_full_ntxent_t0p07")
+        try:
+            config.require_official_test()
+        except PermissionError as exc:
+            if "ALLOW_TEST" not in str(exc):
+                raise SystemExit("The test guard does not report that ALLOW_TEST is false.")
+        else:
+            raise SystemExit("require_official_test() allowed a closed config.")
+        try:
+            run_ready({"entries": []})
+        except SystemExit as exc:
+            if "Refusing to evaluate" not in str(exc):
+                raise
+        else:
+            raise SystemExit("The runner did not refuse a request without the opt-in.")
+    finally:
+        if previous is not None:
+            os.environ[config._OFFICIAL_TEST_ENV] = previous
+    print("Official test stays closed without PART_B_OFFICIAL_TEST=1.")
 
 
 def run_ready(manifest):
@@ -379,10 +613,9 @@ def run_ready(manifest):
         if not row["ready"]:
             print(f"Skipping {row['role']} {row['dataset']} {row['protocol']}")
             continue
-        if row["protocol"] == "knn":
-            argv = [sys.executable, "evaluate.py", "--config", row["config"], "--protocol", "knn", "--split", "test"]
-        else:
-            argv = [sys.executable, "train.py", "--config", row["config"], "--test"]
+        argv = test_argv(row["config"], row["protocol"])
+        if argv[0] != sys.executable:
+            raise SystemExit("Refusing to evaluate with an interpreter other than sys.executable.")
         print("Running", " ".join(argv))
         subprocess.run(argv, cwd=ROOT, check=True, env=os.environ.copy())
 
@@ -400,6 +633,10 @@ def main():
     print(f"Wrote {MANIFEST_PATH}")
     print_manifest(manifest)
     if not args.confirm_official_test:
+        check_manifest(manifest)
+        check_probe_gate_and_runner()
+        check_probe_loads_checkpoint()
+        check_guard()
         print("\nNo official test was run.")
         return
     run_ready(manifest)

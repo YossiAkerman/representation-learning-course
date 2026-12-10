@@ -548,9 +548,10 @@ def main():
         finished_plan == [] and math.isclose(finished_row["knn_top1"], 0.0222, abs_tol=1e-6) and finished_row["epochs"] == 2,
     )
 
-    b2_names = write_ablation_configs(FALLBACK_SELECTION, root / "configs")
+    b2_dir = Path(tempfile.mkdtemp(prefix="b2-smoke-"))
+    b2_names = write_ablation_configs(FALLBACK_SELECTION, b2_dir)
     b2_specs = {ablation_name(row["augmentations"]): row for row in ablation_grid()}
-    b2_rows = {name: _read_config(root / "configs" / f"{name}.py") for name in b2_names}
+    b2_rows = {name: _read_config(b2_dir / f"{name}.py") for name in b2_names}
     b2_ok = set(b2_names) == set(b2_specs) and len(b2_names) == 11
     kind_counts = {"single": 0, "pair": 0, "full": 0}
     for name, spec in b2_specs.items():
@@ -569,6 +570,7 @@ def main():
         "all 11 augmentation configs are the four singles, six pairs, and full recipe",
         b2_ok and kind_counts == {"single": 4, "pair": 6, "full": 1},
     )
+    shutil.rmtree(b2_dir)
     config.load("b1_ntxent_t0p07")
     refused = False
     try:

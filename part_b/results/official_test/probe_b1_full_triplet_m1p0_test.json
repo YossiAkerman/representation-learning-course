@@ -1,0 +1,28 @@
+{
+  "experiment": "probe_b1_full_triplet_m1p0",
+  "model": "linear_probe",
+  "dataset": "tinyimagenet",
+  "loss_name": "triplet",
+  "temperature": 0.1,
+  "margin": 1.0,
+  "augmentations": [
+    "crop",
+    "flip",
+    "jitter",
+    "grayscale",
+    "blur"
+  ],
+  "latent_dim": 256,
+  "projector_dim": 128,
+  "learning_rate": 0.001,
+  "epochs": 10,
+  "batch_size": 128,
+  "seed": 42,
+  "allow_test": false,
+  "split": "test",
+  "metrics": {
+    "test_loss": 4.384438514709473,
+    "test_accuracy": 0.10270000249147415,
+    "test_top5": 0.2786000072956085
+  }
+}
