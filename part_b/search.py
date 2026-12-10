@@ -1,17 +1,23 @@
 """B1 contrastive matrix: three losses, then a batch-size sweep.
 
 Running this file trains the 12 proxy models. Importing it does not.
-`--configs-only` writes the proxy files and stops. After the three full
-retrains have validation k-NN and geometry files, `--batch-sweep` writes the
-other batch sizes. `--select` records the winner in results/b1_selected.json.
+`--configs-only` writes the proxy files and stops. A proxy that already has a
+valid fit summary, encoder, validation k-NN file, and validation geometry file
+is skipped. A partial proxy continues at the first missing stage. After the
+three full retrains have validation k-NN and geometry files, `--batch-sweep`
+writes the other batch sizes. `--select` records the winner in
+results/b1_selected.json.
 """
 
 import argparse
 import csv
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
+
+import torch
 
 from augmentations import FULL_RECIPE
 
@@ -338,10 +344,184 @@ def proxy_commands(name, geometry=True):
     return commands
 
 
-def read_trial(root, name, loss_name, temperature, margin, batch_size):
+def proxy_experiment_name(spec):
+    """Config stem for one row of the 12-run proxy grid."""
+    tag = setting_tag(spec["loss_name"], spec["temperature"], spec["margin"])
+    return f"b1_{tag}"
+
+
+def proxy_artifact_paths(root, name):
+    """Files that make one proxy experiment complete.
+
+    A proxy k-NN file is results/<name>_knn_val.json. The full-run name
+    results/<name>_knn_val_f100.json is a different artifact and does not
+    count. last.ckpt is required only when geometry still has to be computed,
+    because that score uses the projector, which encoder.pt does not contain.
+    """
     root = Path(root)
+    return {
+        "fit": root / "results" / f"{name}.json",
+        "encoder": root / "checkpoints" / name / "encoder.pt",
+        "checkpoint": root / "checkpoints" / name / "last.ckpt",
+        "knn": root / "results" / f"{name}_knn_val.json",
+        "geometry": root / "results" / f"{name}_geometry_val.json",
+    }
+
+
+def _read_json(path):
+    path = Path(path)
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return payload
+
+
+def _finite_number(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def _fit_valid(payload, name, spec):
+    """The fit summary belongs to this proxy and used its hyperparameters."""
+    if payload is None:
+        return False
+    temperature = _finite_number(payload.get("temperature"))
+    margin = _finite_number(payload.get("margin"))
+    learning_rate = _finite_number(payload.get("learning_rate"))
+    if temperature is None or margin is None or learning_rate is None:
+        return False
+    return (
+        payload.get("experiment") == name
+        and payload.get("model") == "simclr"
+        and payload.get("dataset") == "tinyimagenet"
+        and payload.get("loss_name") == spec["loss_name"]
+        and math.isclose(temperature, float(spec["temperature"]), abs_tol=1e-6)
+        and math.isclose(margin, float(spec["margin"]), abs_tol=1e-6)
+        and payload.get("epochs") == PROXY_EPOCHS
+        and payload.get("batch_size") == COMPARE_BATCH
+        and payload.get("seed") == 42
+        and payload.get("allow_test") is False
+        and payload.get("latent_dim") == 256
+        and payload.get("projector_dim") == 128
+        and math.isclose(learning_rate, 0.001, abs_tol=1e-9)
+        and list(payload.get("augmentations") or []) == list(FULL_RECIPE)
+        and isinstance(payload.get("metrics"), dict)
+    )
+
+
+def _encoder_valid(path):
+    """A non-empty tensor state dict. A partial or unreadable file is not an encoder."""
+    path = Path(path)
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    try:
+        state = torch.load(path, map_location="cpu", weights_only=True)
+    except Exception:
+        return False
+    return isinstance(state, dict) and bool(state) and all(torch.is_tensor(value) for value in state.values())
+
+
+def _knn_valid(payload, name):
+    top1 = None if payload is None else _finite_number(payload.get("top1"))
+    top5 = None if payload is None else _finite_number(payload.get("top5"))
+    return (
+        payload is not None
+        and payload.get("experiment") == name
+        and payload.get("protocol") == "knn"
+        and payload.get("dataset") == "tinyimagenet"
+        and payload.get("split") == "val"
+        and top1 is not None
+        and top5 is not None
+    )
+
+
+def _geometry_valid(payload, name):
+    if payload is None:
+        return False
+    scores = [
+        _finite_number(payload.get(key))
+        for key in ("alignment_z", "uniformity_z", "collapse_std_z_mean", "collapse_std_z_min")
+    ]
+    return (
+        payload.get("experiment") == name
+        and payload.get("protocol") == "geometry"
+        and payload.get("split") == "val"
+        and all(score is not None for score in scores)
+    )
+
+
+def _reject_test_commands(commands):
+    for command in commands:
+        if "--test" in command or "--split" in command and "test" in command:
+            raise RuntimeError(f"Refusing a test-split command: {command}")
+
+
+def proxy_resume_plan(root, name, spec):
+    """Commands left to run. An empty list means every required artifact is valid.
+
+    Training is repeated only when the fit summary or encoder is invalid, or
+    when geometry still needs the projector checkpoint and that file is gone.
+    A valid encoder is not retrained just to fill in k-NN or geometry.
+    """
+    paths = proxy_artifact_paths(root, name)
+    trained = _fit_valid(_read_json(paths["fit"]), name, spec) and _encoder_valid(paths["encoder"])
+    knn_ok = _knn_valid(_read_json(paths["knn"]), name)
+    geometry_ok = _geometry_valid(_read_json(paths["geometry"]), name)
+    if trained and knn_ok and geometry_ok:
+        return []
+    if not trained or (not geometry_ok and not paths["checkpoint"].is_file()):
+        commands = proxy_commands(name)
+        _reject_test_commands(commands)
+        return commands
+    _, knn_command, geometry_command = proxy_commands(name)
+    commands = []
+    if not knn_ok:
+        commands.append(knn_command)
+    if not geometry_ok:
+        commands.append(geometry_command)
+    _reject_test_commands(commands)
+    return commands
+
+
+def proxy_resume_stage(root, name, spec):
+    """First stage that still has to run: train, knn, geometry, or done."""
+    commands = proxy_resume_plan(root, name, spec)
+    if not commands:
+        return "done"
+    if Path(commands[0][1]).name == "train.py":
+        return "train"
+    if "knn" in commands[0]:
+        return "knn"
+    return "geometry"
+
+
+def read_trial(root, name, loss_name, temperature, margin, batch_size, proxy=False):
+    """Load one finished run.
+
+    Proxy runs are read from results/<name>_knn_val.json. Full runs and the
+    batch sweep are read from results/<name>_knn_val_f100.json. A proxy row is
+    returned only when the fit, encoder, k-NN, and geometry files all validate.
+    """
+    root = Path(root)
+    if proxy:
+        spec = {"loss_name": loss_name, "temperature": temperature, "margin": margin}
+        if proxy_resume_plan(root, name, spec):
+            raise ValueError(f"{name} is not a completed proxy experiment.")
+        knn_path = proxy_artifact_paths(root, name)["knn"]
+    else:
+        knn_path = root / "results" / f"{name}_knn_val_f100.json"
     fit = json.loads((root / "results" / f"{name}.json").read_text())
-    knn = json.loads((root / "results" / f"{name}_knn_val_f100.json").read_text())
+    knn = json.loads(knn_path.read_text())
     geometry = json.loads((root / "results" / f"{name}_geometry_val.json").read_text())
     return {
         "experiment": name,
@@ -391,22 +571,38 @@ def _write_trial_csv(path, rows, selected_names):
             })
 
 
-def _run_commands(root, name):
-    for command in proxy_commands(name):
-        if "--test" in command or "test" in command[1:]:
-            raise RuntimeError(f"Refusing a test-split command: {command}")
+def _run_commands(root, name, commands=None):
+    for command in proxy_commands(name) if commands is None else commands:
+        _reject_test_commands([command])
         subprocess.run(command, cwd=root, check=True)
 
 
 def train_proxies(root):
+    """Train the 12 proxies, skipping a run whose four artifacts are already valid."""
     root = Path(root)
     write_proxy_configs(root / "configs")
+    if len(proxy_grid()) != 12:
+        raise RuntimeError("The proxy grid must stay the original 12 runs.")
     rows = []
     for spec in proxy_grid():
-        tag = setting_tag(spec["loss_name"], spec["temperature"], spec["margin"])
-        name = f"b1_{tag}"
-        _run_commands(root, name)
-        rows.append(read_trial(root, name, spec["loss_name"], spec["temperature"], spec["margin"], COMPARE_BATCH))
+        name = proxy_experiment_name(spec)
+        commands = proxy_resume_plan(root, name, spec)
+        if commands:
+            print(f"Resuming {name} from {Path(commands[0][1]).name} {' '.join(commands[0][2:])}")
+            _run_commands(root, name, commands)
+        else:
+            print(f"Skipping {name}; its fit, encoder, validation k-NN, and geometry files are valid.")
+        rows.append(read_trial(
+            root,
+            name,
+            spec["loss_name"],
+            spec["temperature"],
+            spec["margin"],
+            COMPARE_BATCH,
+            proxy=True,
+        ))
+    if len(rows) != 12 or len({row["experiment"] for row in rows}) != 12:
+        raise RuntimeError("The proxy table needs 12 unique completed experiments.")
     winners = winners_by_loss(rows)
     _write_trial_csv(
         root / "results" / "b1_trials.csv",

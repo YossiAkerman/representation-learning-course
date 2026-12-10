@@ -1,0 +1,34 @@
+{
+  "experiment": "probe_b1_full_triplet_m1p0",
+  "model": "linear_probe",
+  "dataset": "tinyimagenet",
+  "loss_name": "triplet",
+  "temperature": 0.1,
+  "margin": 1.0,
+  "augmentations": [
+    "crop",
+    "flip",
+    "jitter",
+    "grayscale",
+    "blur"
+  ],
+  "latent_dim": 256,
+  "projector_dim": 128,
+  "learning_rate": 0.001,
+  "epochs": 10,
+  "batch_size": 128,
+  "seed": 42,
+  "allow_test": false,
+  "metrics": {
+    "train_loss": 4.359266757965088,
+    "train_loss_step": 4.8665771484375,
+    "train_accuracy": 0.1099555566906929,
+    "train_accuracy_step": 0.0625,
+    "val_loss": 4.395905494689941,
+    "val_accuracy": 0.10719999670982361,
+    "val_top5": 0.28279998898506165,
+    "train_loss_epoch": 4.359266757965088,
+    "train_accuracy_epoch": 0.1099555566906929,
+    "train_top5": 0.2847111225128174
+  }
+}

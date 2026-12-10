@@ -94,8 +94,11 @@ def embed_loader(module, loader, device):
     return torch.cat(features), torch.cat(labels)
 
 
-def _results_path(name):
+def _results_path(name, official_test=False):
+    """Validation stays in results/. Official test files go in results/official_test/."""
     directory = Path(getattr(config, "RESULTS_DIR", "results"))
+    if official_test:
+        directory = directory / "official_test"
     directory.mkdir(parents=True, exist_ok=True)
     return directory / name
 
@@ -157,7 +160,7 @@ def run_knn(label_fraction, split, chunk=256):
         "top5": measured["top5"],
     }
     suffix = "knn_val" if getattr(config, "PROXY_PER_CLASS", None) else f"knn_{split}_f{label_fraction}"
-    path = _results_path(f"{config.EXPERIMENT_NAME}_{suffix}.json")
+    path = _results_path(f"{config.EXPERIMENT_NAME}_{suffix}.json", official_test=(split == "test"))
     path.write_text(json.dumps(payload, indent=2))
     print(f"k-NN {split} top-1 {measured['top1']:.4f}, top-5 {measured['top5']:.4f}")
     print(f"Saved {path}")
@@ -245,7 +248,7 @@ def run_geometry(split, max_points=2048):
             "seeded subset is used. Batch averages are not combined."
         ),
     }
-    path = _results_path(f"{config.EXPERIMENT_NAME}_geometry_{split}.json")
+    path = _results_path(f"{config.EXPERIMENT_NAME}_geometry_{split}.json", official_test=(split == "test"))
     path.write_text(json.dumps(payload, indent=2))
     print(
         f"Geometry {split}: alignment_z {payload['alignment_z']:.4f}, "

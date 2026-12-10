@@ -1,0 +1,36 @@
+# Ten-epoch retrain of the winning augmentation cell on the full training split.
+
+EXPERIMENT_NAME = 'b2_selected'
+MODEL = 'simclr'
+DATASET = 'tinyimagenet'
+DATASET_NAME = 'zh-plus/tiny-imagenet'
+LATENT_DIM = 256
+PROJECTOR_DIM = 128
+LOSS_NAME = 'nt_xent'
+TEMPERATURE = 0.07
+MARGIN = 1.0
+AUGMENTATIONS = ('crop',)
+SELECTION_SOURCE = 'b2_selected'
+LEARNING_RATE = 0.001
+BATCH_SIZE = 64
+NUM_EPOCHS = 10
+SEED = 42
+NUM_CLASSES = 200
+VAL_PER_CLASS = 50
+NUM_WORKERS = 0
+LABEL_FRACTION = 1.0
+PROXY_PER_CLASS = None
+DATA_DIR = 'dataset/'
+SPLITS_DIR = 'splits'
+ACCELERATOR = 'auto'
+DEVICES = 1
+PRECISION = '16-mixed'
+CHECKPOINT_DIR = 'checkpoints/b2_selected'
+ENCODER_PATH = 'checkpoints/b2_selected/encoder.pt'
+PRETRAINED_ENCODER = None
+LOG_DIR = 'tb_logs'
+RESULTS_DIR = 'results'
+FIGURES_DIR = 'figures'
+KNN_K = 20
+EVAL_ONLY = False
+ALLOW_TEST = False

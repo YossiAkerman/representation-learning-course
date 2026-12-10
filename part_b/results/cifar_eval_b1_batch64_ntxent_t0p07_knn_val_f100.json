@@ -1,0 +1,9 @@
+{
+  "experiment": "cifar_eval_b1_batch64_ntxent_t0p07",
+  "protocol": "knn",
+  "dataset": "cifar100",
+  "split": "val",
+  "label_fraction": 100,
+  "top1": 0.28,
+  "top5": 0.5178
+}

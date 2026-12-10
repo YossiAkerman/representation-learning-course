@@ -1,0 +1,34 @@
+{
+  "experiment": "cifar_probe_b1_full_ntxent_t0p07",
+  "model": "linear_probe",
+  "dataset": "cifar100",
+  "loss_name": "nt_xent",
+  "temperature": 0.07,
+  "margin": 1.0,
+  "augmentations": [
+    "crop",
+    "flip",
+    "jitter",
+    "grayscale",
+    "blur"
+  ],
+  "latent_dim": 256,
+  "projector_dim": 128,
+  "learning_rate": 0.001,
+  "epochs": 10,
+  "batch_size": 128,
+  "seed": 42,
+  "allow_test": false,
+  "metrics": {
+    "train_loss": 2.9743871688842773,
+    "train_loss_step": 3.0863053798675537,
+    "train_accuracy": 0.2874888777732849,
+    "train_accuracy_step": 0.25,
+    "val_loss": 3.0148046016693115,
+    "val_accuracy": 0.2849999964237213,
+    "val_top5": 0.5577999949455261,
+    "train_loss_epoch": 2.9743871688842773,
+    "train_accuracy_epoch": 0.2874888777732849,
+    "train_top5": 0.5741555690765381
+  }
+}

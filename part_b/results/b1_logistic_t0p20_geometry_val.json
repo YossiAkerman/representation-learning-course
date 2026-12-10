@@ -1,0 +1,18 @@
+{
+  "experiment": "b1_logistic_t0p20",
+  "protocol": "geometry",
+  "dataset": "tinyimagenet",
+  "split": "val",
+  "alignment_z": 1.1195281744003296,
+  "uniformity_z": -1.9921663999557495,
+  "collapse_std_z_mean": 0.07915271818637848,
+  "collapse_std_z_min": 0.026443859562277794,
+  "alignment_h": 0.6415188312530518,
+  "uniformity_h": -1.1412206888198853,
+  "collapse_std_h_mean": 0.040582701563835144,
+  "collapse_std_h_min": 0.00972374901175499,
+  "uniformity_max_points": 2048,
+  "uniformity_seed": 42,
+  "uniformity_points_z": 2048,
+  "uniformity_note": "Uniformity is a single log-mean-exp on L2-normalized vectors from both augmented views. When the set is larger than uniformity_max_points, one seeded subset is used. Batch averages are not combined."
+}

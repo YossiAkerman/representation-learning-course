@@ -1,0 +1,34 @@
+{
+  "experiment": "cifar_probe_b1_full_triplet_m1p0",
+  "model": "linear_probe",
+  "dataset": "cifar100",
+  "loss_name": "triplet",
+  "temperature": 0.1,
+  "margin": 1.0,
+  "augmentations": [
+    "crop",
+    "flip",
+    "jitter",
+    "grayscale",
+    "blur"
+  ],
+  "latent_dim": 256,
+  "projector_dim": 128,
+  "learning_rate": 0.001,
+  "epochs": 10,
+  "batch_size": 128,
+  "seed": 42,
+  "allow_test": false,
+  "metrics": {
+    "train_loss": 3.30950665473938,
+    "train_loss_step": 3.367608070373535,
+    "train_accuracy": 0.2213333398103714,
+    "train_accuracy_step": 0.1111111119389534,
+    "val_loss": 3.3129565715789795,
+    "val_accuracy": 0.21660000085830688,
+    "val_top5": 0.48500001430511475,
+    "train_loss_epoch": 3.30950665473938,
+    "train_accuracy_epoch": 0.2213333398103714,
+    "train_top5": 0.48624444007873535
+  }
+}

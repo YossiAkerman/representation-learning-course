@@ -1,0 +1,670 @@
+{
+  "allow_test_default": false,
+  "opt_in": "PART_B_OFFICIAL_TEST=1 python official_test.py --confirm-official-test",
+  "output_directory": "results/official_test",
+  "notes": [
+    "ALLOW_TEST remains false in every config. Official test runs only when PART_B_OFFICIAL_TEST=1 is set.",
+    "The 2-epoch B2 crop and full models are the matched batch-64 pair. b2_selected is a separate 10-epoch crop retrain. No 10-epoch full-recipe B2 model was trained.",
+    "configs/b2_crop.py and configs/b2_full.py still say temperature 0.1 and batch 256. Their fit summaries record temperature 0.07 and batch 64. k-NN loads the saved encoder and does not use the stale config values."
+  ],
+  "entries": [
+    {
+      "role": "B1 NT-Xent, batch 256",
+      "dataset": "tinyimagenet",
+      "protocol": "knn",
+      "config": "b1_full_ntxent_t0p07",
+      "encoder": "checkpoints/b1_full_ntxent_t0p07/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 256,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python evaluate.py --config b1_full_ntxent_t0p07 --protocol knn --split test",
+      "output": "results/official_test/b1_full_ntxent_t0p07_knn_test_f100.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 NT-Xent, batch 256",
+      "dataset": "tinyimagenet",
+      "protocol": "linear_probe",
+      "config": "probe_b1_full_ntxent_t0p07",
+      "encoder": "checkpoints/b1_full_ntxent_t0p07/encoder.pt",
+      "probe_checkpoint": "checkpoints/probe_b1_full_ntxent_t0p07/last.ckpt",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 256,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python train.py --config probe_b1_full_ntxent_t0p07 --test",
+      "output": "results/official_test/probe_b1_full_ntxent_t0p07_test.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 NT-Xent, batch 256",
+      "dataset": "cifar100",
+      "protocol": "knn",
+      "config": "cifar_eval_b1_full_ntxent_t0p07",
+      "encoder": "checkpoints/b1_full_ntxent_t0p07/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 256,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python evaluate.py --config cifar_eval_b1_full_ntxent_t0p07 --protocol knn --split test",
+      "output": "results/official_test/cifar_eval_b1_full_ntxent_t0p07_knn_test_f100.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 NT-Xent, batch 256",
+      "dataset": "cifar100",
+      "protocol": "linear_probe",
+      "config": "cifar_probe_b1_full_ntxent_t0p07",
+      "encoder": "checkpoints/b1_full_ntxent_t0p07/encoder.pt",
+      "probe_checkpoint": "checkpoints/cifar_probe_b1_full_ntxent_t0p07/last.ckpt",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 256,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python train.py --config cifar_probe_b1_full_ntxent_t0p07 --test",
+      "output": "results/official_test/cifar_probe_b1_full_ntxent_t0p07_test.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 NT-Logistic, batch 256",
+      "dataset": "tinyimagenet",
+      "protocol": "knn",
+      "config": "b1_full_logistic_t0p07",
+      "encoder": "checkpoints/b1_full_logistic_t0p07/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_logistic",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 256,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python evaluate.py --config b1_full_logistic_t0p07 --protocol knn --split test",
+      "output": "results/official_test/b1_full_logistic_t0p07_knn_test_f100.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 NT-Logistic, batch 256",
+      "dataset": "tinyimagenet",
+      "protocol": "linear_probe",
+      "config": "probe_b1_full_logistic_t0p07",
+      "encoder": "checkpoints/b1_full_logistic_t0p07/encoder.pt",
+      "probe_checkpoint": "checkpoints/probe_b1_full_logistic_t0p07/last.ckpt",
+      "loss_name": "nt_logistic",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 256,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python train.py --config probe_b1_full_logistic_t0p07 --test",
+      "output": "results/official_test/probe_b1_full_logistic_t0p07_test.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 NT-Logistic, batch 256",
+      "dataset": "cifar100",
+      "protocol": "knn",
+      "config": "cifar_eval_b1_full_logistic_t0p07",
+      "encoder": "checkpoints/b1_full_logistic_t0p07/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_logistic",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 256,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python evaluate.py --config cifar_eval_b1_full_logistic_t0p07 --protocol knn --split test",
+      "output": "results/official_test/cifar_eval_b1_full_logistic_t0p07_knn_test_f100.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 NT-Logistic, batch 256",
+      "dataset": "cifar100",
+      "protocol": "linear_probe",
+      "config": "cifar_probe_b1_full_logistic_t0p07",
+      "encoder": "checkpoints/b1_full_logistic_t0p07/encoder.pt",
+      "probe_checkpoint": "checkpoints/cifar_probe_b1_full_logistic_t0p07/last.ckpt",
+      "loss_name": "nt_logistic",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 256,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python train.py --config cifar_probe_b1_full_logistic_t0p07 --test",
+      "output": "results/official_test/cifar_probe_b1_full_logistic_t0p07_test.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 Margin Triplet, batch 256",
+      "dataset": "tinyimagenet",
+      "protocol": "knn",
+      "config": "b1_full_triplet_m1p0",
+      "encoder": "checkpoints/b1_full_triplet_m1p0/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "triplet",
+      "temperature": 0.1,
+      "margin": 1.0,
+      "pretrain_batch_size": 256,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python evaluate.py --config b1_full_triplet_m1p0 --protocol knn --split test",
+      "output": "results/official_test/b1_full_triplet_m1p0_knn_test_f100.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 Margin Triplet, batch 256",
+      "dataset": "tinyimagenet",
+      "protocol": "linear_probe",
+      "config": "probe_b1_full_triplet_m1p0",
+      "encoder": "checkpoints/b1_full_triplet_m1p0/encoder.pt",
+      "probe_checkpoint": "checkpoints/probe_b1_full_triplet_m1p0/last.ckpt",
+      "loss_name": "triplet",
+      "temperature": 0.1,
+      "margin": 1.0,
+      "pretrain_batch_size": 256,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python train.py --config probe_b1_full_triplet_m1p0 --test",
+      "output": "results/official_test/probe_b1_full_triplet_m1p0_test.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 Margin Triplet, batch 256",
+      "dataset": "cifar100",
+      "protocol": "knn",
+      "config": "cifar_eval_b1_full_triplet_m1p0",
+      "encoder": "checkpoints/b1_full_triplet_m1p0/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "triplet",
+      "temperature": 0.1,
+      "margin": 1.0,
+      "pretrain_batch_size": 256,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python evaluate.py --config cifar_eval_b1_full_triplet_m1p0 --protocol knn --split test",
+      "output": "results/official_test/cifar_eval_b1_full_triplet_m1p0_knn_test_f100.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 Margin Triplet, batch 256",
+      "dataset": "cifar100",
+      "protocol": "linear_probe",
+      "config": "cifar_probe_b1_full_triplet_m1p0",
+      "encoder": "checkpoints/b1_full_triplet_m1p0/encoder.pt",
+      "probe_checkpoint": "checkpoints/cifar_probe_b1_full_triplet_m1p0/last.ckpt",
+      "loss_name": "triplet",
+      "temperature": 0.1,
+      "margin": 1.0,
+      "pretrain_batch_size": 256,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python train.py --config cifar_probe_b1_full_triplet_m1p0 --test",
+      "output": "results/official_test/cifar_probe_b1_full_triplet_m1p0_test.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 selected NT-Xent, batch 64",
+      "dataset": "tinyimagenet",
+      "protocol": "knn",
+      "config": "b1_batch64_ntxent_t0p07",
+      "encoder": "checkpoints/b1_batch64_ntxent_t0p07/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python evaluate.py --config b1_batch64_ntxent_t0p07 --protocol knn --split test",
+      "output": "results/official_test/b1_batch64_ntxent_t0p07_knn_test_f100.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 selected NT-Xent, batch 64",
+      "dataset": "tinyimagenet",
+      "protocol": "linear_probe",
+      "config": "",
+      "encoder": "checkpoints/b1_batch64_ntxent_t0p07/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "",
+      "output": "",
+      "ready": false,
+      "issues": [
+        "No Tiny-ImageNet probe checkpoint exists for b1_batch64_ntxent_t0p07. The batch-256 probe is not used in its place."
+      ]
+    },
+    {
+      "role": "B1 selected NT-Xent, batch 64",
+      "dataset": "cifar100",
+      "protocol": "knn",
+      "config": "cifar_eval_b1_batch64_ntxent_t0p07",
+      "encoder": "checkpoints/b1_batch64_ntxent_t0p07/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python evaluate.py --config cifar_eval_b1_batch64_ntxent_t0p07 --protocol knn --split test",
+      "output": "results/official_test/cifar_eval_b1_batch64_ntxent_t0p07_knn_test_f100.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B1 selected NT-Xent, batch 64",
+      "dataset": "cifar100",
+      "protocol": "linear_probe",
+      "config": "cifar_probe_b1_batch64_ntxent_t0p07",
+      "encoder": "checkpoints/b1_batch64_ntxent_t0p07/encoder.pt",
+      "probe_checkpoint": "checkpoints/cifar_probe_b1_batch64_ntxent_t0p07/last.ckpt",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python train.py --config cifar_probe_b1_batch64_ntxent_t0p07 --test",
+      "output": "results/official_test/cifar_probe_b1_batch64_ntxent_t0p07_test.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B2 Crop Only, batch 64, 2 epochs",
+      "dataset": "tinyimagenet",
+      "protocol": "knn",
+      "config": "b2_crop",
+      "encoder": "checkpoints/b2_crop/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 2,
+      "augmentations": [
+        "crop"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python evaluate.py --config b2_crop --protocol knn --split test",
+      "output": "results/official_test/b2_crop_knn_test_f100.json",
+      "ready": true,
+      "issues": [
+        "configs/b2_crop.py says batch 256 and temperature 0.1; the fit summary says batch 64 and temperature 0.07. The saved encoder is still the file this entry loads."
+      ]
+    },
+    {
+      "role": "B2 Crop Only, batch 64, 2 epochs",
+      "dataset": "tinyimagenet",
+      "protocol": "linear_probe",
+      "config": "",
+      "encoder": "checkpoints/b2_crop/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 2,
+      "augmentations": [
+        "crop"
+      ],
+      "command": "",
+      "output": "",
+      "ready": false,
+      "issues": [
+        "No Tiny-ImageNet linear probe was trained for b2_crop."
+      ]
+    },
+    {
+      "role": "B2 Crop Only, batch 64, 2 epochs",
+      "dataset": "cifar100",
+      "protocol": "knn",
+      "config": "",
+      "encoder": "checkpoints/b2_crop/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 2,
+      "augmentations": [
+        "crop"
+      ],
+      "command": "",
+      "output": "",
+      "ready": false,
+      "issues": [
+        "No CIFAR-100 k-NN config exists for b2_crop. cifar_eval_b2_selected points at the 10-epoch crop encoder and is not substituted."
+      ]
+    },
+    {
+      "role": "B2 Crop Only, batch 64, 2 epochs",
+      "dataset": "cifar100",
+      "protocol": "linear_probe",
+      "config": "",
+      "encoder": "checkpoints/b2_crop/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 2,
+      "augmentations": [
+        "crop"
+      ],
+      "command": "",
+      "output": "",
+      "ready": false,
+      "issues": [
+        "No CIFAR-100 linear probe was trained for b2_crop."
+      ]
+    },
+    {
+      "role": "B2 Full SimCLR, batch 64, 2 epochs",
+      "dataset": "tinyimagenet",
+      "protocol": "knn",
+      "config": "b2_full",
+      "encoder": "checkpoints/b2_full/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 2,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python evaluate.py --config b2_full --protocol knn --split test",
+      "output": "results/official_test/b2_full_knn_test_f100.json",
+      "ready": true,
+      "issues": [
+        "configs/b2_full.py says batch 256 and temperature 0.1; the fit summary says batch 64 and temperature 0.07. The saved encoder is still the file this entry loads."
+      ]
+    },
+    {
+      "role": "B2 Full SimCLR, batch 64, 2 epochs",
+      "dataset": "tinyimagenet",
+      "protocol": "linear_probe",
+      "config": "",
+      "encoder": "checkpoints/b2_full/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 2,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "",
+      "output": "",
+      "ready": false,
+      "issues": [
+        "No Tiny-ImageNet linear probe was trained for b2_full."
+      ]
+    },
+    {
+      "role": "B2 Full SimCLR, batch 64, 2 epochs",
+      "dataset": "cifar100",
+      "protocol": "knn",
+      "config": "",
+      "encoder": "checkpoints/b2_full/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 2,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "",
+      "output": "",
+      "ready": false,
+      "issues": [
+        "No CIFAR-100 k-NN config exists for b2_full. The batch-64 NT-Xent CIFAR config belongs to the 10-epoch B1 model and is not substituted."
+      ]
+    },
+    {
+      "role": "B2 Full SimCLR, batch 64, 2 epochs",
+      "dataset": "cifar100",
+      "protocol": "linear_probe",
+      "config": "",
+      "encoder": "checkpoints/b2_full/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 2,
+      "augmentations": [
+        "crop",
+        "flip",
+        "jitter",
+        "grayscale",
+        "blur"
+      ],
+      "command": "",
+      "output": "",
+      "ready": false,
+      "issues": [
+        "No CIFAR-100 linear probe was trained for b2_full."
+      ]
+    },
+    {
+      "role": "B2 Crop Only retrain, batch 64, 10 epochs",
+      "dataset": "tinyimagenet",
+      "protocol": "knn",
+      "config": "b2_selected",
+      "encoder": "checkpoints/b2_selected/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python evaluate.py --config b2_selected --protocol knn --split test",
+      "output": "results/official_test/b2_selected_knn_test_f100.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B2 Crop Only retrain, batch 64, 10 epochs",
+      "dataset": "tinyimagenet",
+      "protocol": "linear_probe",
+      "config": "probe_b2_selected",
+      "encoder": "checkpoints/b2_selected/encoder.pt",
+      "probe_checkpoint": "checkpoints/probe_b2_selected/last.ckpt",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python train.py --config probe_b2_selected --test",
+      "output": "results/official_test/probe_b2_selected_test.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B2 Crop Only retrain, batch 64, 10 epochs",
+      "dataset": "cifar100",
+      "protocol": "knn",
+      "config": "cifar_eval_b2_selected",
+      "encoder": "checkpoints/b2_selected/encoder.pt",
+      "probe_checkpoint": "",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python evaluate.py --config cifar_eval_b2_selected --protocol knn --split test",
+      "output": "results/official_test/cifar_eval_b2_selected_knn_test_f100.json",
+      "ready": true,
+      "issues": []
+    },
+    {
+      "role": "B2 Crop Only retrain, batch 64, 10 epochs",
+      "dataset": "cifar100",
+      "protocol": "linear_probe",
+      "config": "cifar_probe_b2_selected",
+      "encoder": "checkpoints/b2_selected/encoder.pt",
+      "probe_checkpoint": "checkpoints/cifar_probe_b2_selected/last.ckpt",
+      "loss_name": "nt_xent",
+      "temperature": 0.07,
+      "margin": 1.0,
+      "pretrain_batch_size": 64,
+      "pretrain_epochs": 10,
+      "augmentations": [
+        "crop"
+      ],
+      "command": "PART_B_OFFICIAL_TEST=1 python train.py --config cifar_probe_b2_selected --test",
+      "output": "results/official_test/cifar_probe_b2_selected_test.json",
+      "ready": true,
+      "issues": []
+    }
+  ]
+}

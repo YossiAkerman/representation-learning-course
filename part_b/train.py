@@ -201,7 +201,7 @@ def _write_test_summary(results):
     payload = _identity()
     payload["split"] = "test"
     payload["metrics"] = metrics
-    destination = Path(getattr(config, "RESULTS_DIR", "results")) / f"{config.EXPERIMENT_NAME}_test.json"
+    destination = Path(getattr(config, "RESULTS_DIR", "results")) / "official_test" / f"{config.EXPERIMENT_NAME}_test.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(payload, indent=2))
     print(f"Saved test summary to {destination}")

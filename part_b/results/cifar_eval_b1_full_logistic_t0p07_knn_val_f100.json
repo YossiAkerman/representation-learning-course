@@ -1,0 +1,9 @@
+{
+  "experiment": "cifar_eval_b1_full_logistic_t0p07",
+  "protocol": "knn",
+  "dataset": "cifar100",
+  "split": "val",
+  "label_fraction": 100,
+  "top1": 0.2214,
+  "top5": 0.4522
+}

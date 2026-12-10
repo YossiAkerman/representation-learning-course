@@ -1,0 +1,12 @@
+{
+  "loss_name": "nt_xent",
+  "temperature": 0.07,
+  "margin": 1.0,
+  "batch_size": 64,
+  "experiment": "b1_batch64_ntxent_t0p07",
+  "encoder_path": "checkpoints/b1_batch64_ntxent_t0p07/encoder.pt",
+  "knn_top1": 0.1391,
+  "alignment": 0.644768238067627,
+  "uniformity": -3.378162384033203,
+  "source": "b1_batch_sweep"
+}

@@ -1,0 +1,18 @@
+{
+  "experiment": "b1_ntxent_t0p50",
+  "protocol": "geometry",
+  "dataset": "tinyimagenet",
+  "split": "val",
+  "alignment_z": 0.8641401529312134,
+  "uniformity_z": -2.264838457107544,
+  "collapse_std_z_mean": 0.08146806061267853,
+  "collapse_std_z_min": 0.02975132130086422,
+  "alignment_h": 0.3540101945400238,
+  "uniformity_h": -1.1147531270980835,
+  "collapse_std_h_mean": 0.037714868783950806,
+  "collapse_std_h_min": 0.014549986459314823,
+  "uniformity_max_points": 2048,
+  "uniformity_seed": 42,
+  "uniformity_points_z": 2048,
+  "uniformity_note": "Uniformity is a single log-mean-exp on L2-normalized vectors from both augmented views. When the set is larger than uniformity_max_points, one seeded subset is used. Batch averages are not combined."
+}

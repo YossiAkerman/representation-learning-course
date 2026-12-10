@@ -1,0 +1,9 @@
+{
+  "experiment": "b1_full_logistic_t0p07",
+  "protocol": "knn",
+  "dataset": "tinyimagenet",
+  "split": "val",
+  "label_fraction": 100,
+  "top1": 0.0993,
+  "top5": 0.2244
+}

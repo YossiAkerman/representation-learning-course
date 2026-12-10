@@ -1,0 +1,9 @@
+{
+  "experiment": "b1_ntxent_t0p07",
+  "protocol": "knn",
+  "dataset": "tinyimagenet",
+  "split": "val",
+  "label_fraction": 100,
+  "top1": 0.0222,
+  "top5": 0.0787
+}

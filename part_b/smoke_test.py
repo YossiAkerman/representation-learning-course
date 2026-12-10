@@ -4,11 +4,14 @@ The loss and geometry checks do not download data. The split check and the
 one-batch training run do. This file does not train the 12 proxy models.
 """
 
+import csv
 import importlib.util
+import json
 import math
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import torch
@@ -40,15 +43,72 @@ from metrics import alignment, collapse_std, uniformity
 from model import EncoderClassifier, SimCLR, build_encoder
 from search import (
     PROXY_PER_CLASS,
+    _write_trial_csv,
     proxy_commands,
+    proxy_experiment_name,
     proxy_grid,
+    proxy_resume_plan,
+    proxy_resume_stage,
     rank_trials,
+    read_trial,
     setting_tag,
     winners_by_loss,
     write_batch_configs,
     write_full_configs,
     write_proxy_configs,
 )
+
+
+def _write_proxy_artifact(directory, spec, *, fit=True, encoder=True, knn=True, geometry=True, checkpoint=True, knn_suffix="knn_val", experiment_name=None):
+    """One fake proxy experiment. knn_suffix can point at the full-run filename."""
+    name = experiment_name or proxy_experiment_name(spec)
+    results = directory / "results"
+    checkpoint_dir = directory / "checkpoints" / name
+    results.mkdir(parents=True, exist_ok=True)
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    if fit:
+        payload = {
+            "experiment": name,
+            "model": "simclr",
+            "dataset": "tinyimagenet",
+            "loss_name": spec["loss_name"],
+            "temperature": spec["temperature"],
+            "margin": spec["margin"],
+            "augmentations": list(FULL_RECIPE),
+            "latent_dim": 256,
+            "projector_dim": 128,
+            "learning_rate": 0.001,
+            "epochs": 2,
+            "batch_size": 256,
+            "seed": 42,
+            "allow_test": False,
+            "metrics": {"train_loss_epoch": 1.0},
+        }
+        (results / f"{name}.json").write_text(json.dumps(payload))
+    if encoder:
+        torch.save({"weight": torch.zeros(1)}, checkpoint_dir / "encoder.pt")
+    if checkpoint:
+        (checkpoint_dir / "last.ckpt").write_bytes(b"checkpoint")
+    if knn:
+        (results / f"{name}_{knn_suffix}.json").write_text(json.dumps({
+            "experiment": name,
+            "protocol": "knn",
+            "dataset": "tinyimagenet",
+            "split": "val",
+            "top1": 0.2,
+            "top5": 0.4,
+        }))
+    if geometry:
+        (results / f"{name}_geometry_val.json").write_text(json.dumps({
+            "experiment": name,
+            "protocol": "geometry",
+            "split": "val",
+            "alignment_z": 0.1,
+            "uniformity_z": -0.2,
+            "collapse_std_z_mean": 0.05,
+            "collapse_std_z_min": 0.01,
+        }))
+    return name
 
 
 def check(passed, name, condition):
@@ -419,6 +479,75 @@ def main():
     shared_ok = shared_ok and all(all(row[key] == proxy_rows[0][key] for key in shared_keys) for row in proxy_rows)
     check(passed, "all 12 proxy configs share the 4,000-image subset and forbid the test split", len(proxy_rows) == 12 and shared_ok and PROXY_PER_CLASS == 20)
 
+    with tempfile.TemporaryDirectory() as resume_dir_name:
+        resume_dir = Path(resume_dir_name)
+        sample_spec = proxy_grid()[0]
+        sample_name = _write_proxy_artifact(resume_dir, sample_spec)
+        done_commands = proxy_resume_plan(resume_dir, sample_name, sample_spec)
+        check(passed, "a completed proxy is skipped", done_commands == [] and proxy_resume_stage(resume_dir, sample_name, sample_spec) == "done")
+        partial_dir = resume_dir / "partial"
+        partial_name = _write_proxy_artifact(partial_dir, sample_spec, knn=False)
+        partial_commands = proxy_resume_plan(partial_dir, partial_name, sample_spec)
+        check(
+            passed,
+            "a proxy with a valid encoder resumes at k-NN and does not retrain",
+            partial_commands == [proxy_commands(partial_name)[1]] and all("test" not in command for command in partial_commands),
+        )
+        geometry_only = resume_dir / "geometry"
+        geometry_name = _write_proxy_artifact(geometry_only, sample_spec, geometry=False)
+        geometry_commands = proxy_resume_plan(geometry_only, geometry_name, sample_spec)
+        check(
+            passed,
+            "a proxy missing only geometry does not retrain",
+            len(geometry_commands) == 1 and geometry_commands[0][1] == "evaluate.py" and "geometry" in geometry_commands[0],
+        )
+        missing_dir = resume_dir / "missing"
+        missing_name = proxy_experiment_name(sample_spec)
+        missing_commands = proxy_resume_plan(missing_dir, missing_name, sample_spec)
+        check(
+            passed,
+            "a proxy with no artifacts starts at training and stays off the test split",
+            [Path(command[1]).name for command in missing_commands] == ["train.py", "evaluate.py", "evaluate.py"] and all("test" not in command for command in missing_commands),
+        )
+        mismatched_dir = resume_dir / "mismatched"
+        mismatched_name = _write_proxy_artifact(mismatched_dir, sample_spec, knn_suffix="knn_val_f100")
+        check(
+            passed,
+            "the full-run k-NN filename does not complete a proxy",
+            proxy_resume_stage(mismatched_dir, mismatched_name, sample_spec) == "knn",
+        )
+        invalid_dir = resume_dir / "invalid"
+        invalid_name = _write_proxy_artifact(invalid_dir, sample_spec)
+        fit_path = invalid_dir / "results" / f"{invalid_name}.json"
+        broken = json.loads(fit_path.read_text())
+        broken["experiment"] = "other-run"
+        fit_path.write_text(json.dumps(broken))
+        (invalid_dir / "checkpoints" / invalid_name / "encoder.pt").write_bytes(b"not-a-state-dict")
+        check(passed, "a mismatched fit summary and an unreadable encoder are not complete", proxy_resume_stage(invalid_dir, invalid_name, sample_spec) == "train")
+        raised = False
+        try:
+            read_trial(partial_dir, partial_name, sample_spec["loss_name"], sample_spec["temperature"], sample_spec["margin"], 256, proxy=True)
+        except ValueError:
+            raised = True
+        check(passed, "a partial proxy cannot be loaded as a finished trial", raised)
+        rows = []
+        for spec in proxy_grid():
+            trial_dir = resume_dir / "matrix"
+            _write_proxy_artifact(trial_dir, spec)
+            rows.append(read_trial(trial_dir, proxy_experiment_name(spec), spec["loss_name"], spec["temperature"], spec["margin"], 256, proxy=True))
+        table_path = resume_dir / "b1_trials.csv"
+        _write_trial_csv(table_path, rows, {rows[0]["experiment"]})
+        table = list(csv.DictReader(table_path.open()))
+        check(passed, "the proxy table has 12 unique completed experiments", len(table) == 12 and len({row["experiment"] for row in table}) == 12)
+    finished_spec = {"loss_name": "nt_xent", "temperature": 0.07, "margin": 1.0}
+    finished_plan = proxy_resume_plan(root, "b1_ntxent_t0p07", finished_spec)
+    finished_row = read_trial(root, "b1_ntxent_t0p07", "nt_xent", 0.07, 1.0, 256, proxy=True)
+    check(
+        passed,
+        "the saved b1_ntxent_t0p07 proxy is already complete",
+        finished_plan == [] and math.isclose(finished_row["knn_top1"], 0.0222, abs_tol=1e-6) and finished_row["epochs"] == 2,
+    )
+
     b2_names = write_ablation_configs(FALLBACK_SELECTION, root / "configs")
     b2_specs = {ablation_name(row["augmentations"]): row for row in ablation_grid()}
     b2_rows = {name: _read_config(root / "configs" / f"{name}.py") for name in b2_names}
@@ -606,6 +735,8 @@ def main():
     log_dir = root / "tb_logs" / "smoke"
     shutil.rmtree(ckpt_dir, ignore_errors=True)
     shutil.rmtree(log_dir, ignore_errors=True)
+    saved_encoder = root / "checkpoints" / "b1_ntxent_t0p07" / "encoder.pt"
+    saved_encoder_stat = saved_encoder.stat() if saved_encoder.is_file() else None
     subprocess.run(
         [
             sys.executable,
@@ -631,7 +762,12 @@ def main():
         check=True,
     )
     ckpt = ckpt_dir / "last.ckpt"
-    check(passed, "train.py writes a checkpoint without replacing the experiment encoder", ckpt.is_file() and not (root / "checkpoints" / "b1_ntxent_t0p07" / "encoder.pt").exists())
+    if saved_encoder_stat is None:
+        encoder_unchanged = not saved_encoder.exists()
+    else:
+        current_stat = saved_encoder.stat()
+        encoder_unchanged = current_stat.st_size == saved_encoder_stat.st_size and current_stat.st_mtime_ns == saved_encoder_stat.st_mtime_ns
+    check(passed, "train.py writes a checkpoint without replacing the experiment encoder", ckpt.is_file() and encoder_unchanged)
     shutil.rmtree(ckpt_dir)
     shutil.rmtree(log_dir)
     print(f"\n{len(passed)} checks passed.")

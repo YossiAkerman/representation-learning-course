@@ -1,0 +1,15 @@
+experiment,loss_name,temperature,margin,batch_size,epochs,augmentations,dataset,split,protocol,top1,top5,alignment_z,uniformity_z,collapse_std_z_mean,collapse_std_z_min,alignment_h,uniformity_h,collapse_std_h_mean,collapse_std_h_min,source_file,notes
+b2_blur,nt_xent,0.07,1,64,2,blur,tinyimagenet,val,knn,0.076,0.1831,,,,,,,,,b2_blur_knn_val_f100.json,config TEMPERATURE=0.1 differs from the fit summary; config BATCH_SIZE=256 differs from the fit summary
+b2_crop,nt_xent,0.07,1,64,2,crop,tinyimagenet,val,knn,0.0921,0.2116,,,,,,,,,b2_crop_knn_val_f100.json,config TEMPERATURE=0.1 differs from the fit summary; config BATCH_SIZE=256 differs from the fit summary
+b2_crop_blur,nt_xent,0.07,1,64,2,crop+blur,tinyimagenet,val,knn,0.092,0.2066,,,,,,,,,b2_crop_blur_knn_val_f100.json,config TEMPERATURE=0.1 differs from the fit summary; config BATCH_SIZE=256 differs from the fit summary
+b2_crop_flip,nt_xent,0.07,1,64,2,crop+flip,tinyimagenet,val,knn,0.0875,0.2092,,,,,,,,,b2_crop_flip_knn_val_f100.json,config TEMPERATURE=0.1 differs from the fit summary; config BATCH_SIZE=256 differs from the fit summary
+b2_crop_jitter,nt_xent,0.07,1,64,2,crop+jitter,tinyimagenet,val,knn,0.081,0.1999,,,,,,,,,b2_crop_jitter_knn_val_f100.json,config TEMPERATURE=0.1 differs from the fit summary; config BATCH_SIZE=256 differs from the fit summary
+b2_flip,nt_xent,0.07,1,64,2,flip,tinyimagenet,val,knn,0.0807,0.187,,,,,,,,,b2_flip_knn_val_f100.json,config TEMPERATURE=0.1 differs from the fit summary; config BATCH_SIZE=256 differs from the fit summary
+b2_flip_blur,nt_xent,0.07,1,64,2,flip+blur,tinyimagenet,val,knn,0.0816,0.1959,,,,,,,,,b2_flip_blur_knn_val_f100.json,config TEMPERATURE=0.1 differs from the fit summary; config BATCH_SIZE=256 differs from the fit summary
+b2_flip_jitter,nt_xent,0.07,1,64,2,flip+jitter,tinyimagenet,val,knn,0.0457,0.1241,,,,,,,,,b2_flip_jitter_knn_val_f100.json,config TEMPERATURE=0.1 differs from the fit summary; config BATCH_SIZE=256 differs from the fit summary
+b2_full,nt_xent,0.07,1,64,2,crop+flip+jitter+grayscale+blur,tinyimagenet,val,knn,0.0811,0.196,,,,,,,,,b2_full_knn_val_f100.json,config TEMPERATURE=0.1 differs from the fit summary; config BATCH_SIZE=256 differs from the fit summary
+b2_jitter,nt_xent,0.07,1,64,2,jitter,tinyimagenet,val,knn,0.0348,0.093,,,,,,,,,b2_jitter_knn_val_f100.json,config TEMPERATURE=0.1 differs from the fit summary; config BATCH_SIZE=256 differs from the fit summary
+b2_jitter_blur,nt_xent,0.07,1,64,2,jitter+blur,tinyimagenet,val,knn,0.034,0.0951,,,,,,,,,b2_jitter_blur_knn_val_f100.json,config TEMPERATURE=0.1 differs from the fit summary; config BATCH_SIZE=256 differs from the fit summary
+b2_selected,nt_xent,0.07,1,64,10,crop,tinyimagenet,val,geometry,,,0.270997107029,-3.65868234634,0.087141379714,0.0714526027441,0.120200686157,-2.48801612854,0.0527712665498,0.0287107713521,b2_selected_geometry_val.json,
+b2_selected,nt_xent,0.07,1,64,10,crop,tinyimagenet,val,knn,0.0996,0.2309,,,,,,,,,b2_selected_knn_val_f100.json,
+probe_b2_selected,nt_xent,0.07,1,128,10,crop,tinyimagenet,val,linear_probe,0.0948999971151,0.243000000715,,,,,,,,,probe_b2_selected.json,

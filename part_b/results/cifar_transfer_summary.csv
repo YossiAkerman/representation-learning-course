@@ -1,0 +1,11 @@
+experiment,loss_name,temperature,margin,batch_size,epochs,augmentations,dataset,split,protocol,top1,top5,alignment_z,uniformity_z,collapse_std_z_mean,collapse_std_z_min,alignment_h,uniformity_h,collapse_std_h_mean,collapse_std_h_min,source_file,notes
+cifar_eval_b1_batch64_ntxent_t0p07,nt_xent,0.07,1,128,0,crop+flip+jitter+grayscale+blur,cifar100,val,knn,0.28,0.5178,,,,,,,,,cifar_eval_b1_batch64_ntxent_t0p07_knn_val_f100.json,
+cifar_eval_b1_full_logistic_t0p07,nt_logistic,0.07,1,128,0,crop+flip+jitter+grayscale+blur,cifar100,val,knn,0.2214,0.4522,,,,,,,,,cifar_eval_b1_full_logistic_t0p07_knn_val_f100.json,
+cifar_eval_b1_full_ntxent_t0p07,nt_xent,0.07,1,128,0,crop+flip+jitter+grayscale+blur,cifar100,val,knn,0.2716,0.5118,,,,,,,,,cifar_eval_b1_full_ntxent_t0p07_knn_val_f100.json,
+cifar_eval_b1_full_triplet_m1p0,triplet,0.1,1,128,0,crop+flip+jitter+grayscale+blur,cifar100,val,knn,0.2184,0.4404,,,,,,,,,cifar_eval_b1_full_triplet_m1p0_knn_val_f100.json,
+cifar_eval_b2_selected,nt_xent,0.07,1,128,0,crop,cifar100,val,knn,0.186,0.4096,,,,,,,,,cifar_eval_b2_selected_knn_val_f100.json,
+cifar_probe_b1_batch64_ntxent_t0p07,nt_xent,0.07,1,128,10,crop+flip+jitter+grayscale+blur,cifar100,val,linear_probe,0.222200006247,0.479600012302,,,,,,,,,cifar_probe_b1_batch64_ntxent_t0p07.json,
+cifar_probe_b1_full_logistic_t0p07,nt_logistic,0.07,1,128,10,crop+flip+jitter+grayscale+blur,cifar100,val,linear_probe,0.232999995351,0.499199986458,,,,,,,,,cifar_probe_b1_full_logistic_t0p07.json,
+cifar_probe_b1_full_ntxent_t0p07,nt_xent,0.07,1,128,10,crop+flip+jitter+grayscale+blur,cifar100,val,linear_probe,0.284999996424,0.557799994946,,,,,,,,,cifar_probe_b1_full_ntxent_t0p07.json,
+cifar_probe_b1_full_triplet_m1p0,triplet,0.1,1,128,10,crop+flip+jitter+grayscale+blur,cifar100,val,linear_probe,0.216600000858,0.485000014305,,,,,,,,,cifar_probe_b1_full_triplet_m1p0.json,
+cifar_probe_b2_selected,nt_xent,0.07,1,128,10,crop,cifar100,val,linear_probe,0.170599997044,0.41139999032,,,,,,,,,cifar_probe_b2_selected.json,

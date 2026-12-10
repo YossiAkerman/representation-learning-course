@@ -1,0 +1,40 @@
+{
+  "experiment": "b2_selected",
+  "model": "simclr",
+  "dataset": "tinyimagenet",
+  "loss_name": "nt_xent",
+  "temperature": 0.07,
+  "margin": 1.0,
+  "augmentations": [
+    "crop"
+  ],
+  "latent_dim": 256,
+  "projector_dim": 128,
+  "learning_rate": 0.001,
+  "epochs": 10,
+  "batch_size": 64,
+  "seed": 42,
+  "allow_test": false,
+  "metrics": {
+    "train_loss": 0.17589527368545532,
+    "train_loss_step": 0.16609379649162292,
+    "train_pos_sim": 0.8661428689956665,
+    "train_pos_sim_step": 0.85986328125,
+    "train_neg_sim": 0.02571072056889534,
+    "train_neg_sim_step": 0.023939223960042,
+    "val_loss": 0.30456843972206116,
+    "val_pos_sim": 0.8661335706710815,
+    "val_neg_sim": 0.06138109788298607,
+    "val_alignment_z": 0.267720490694046,
+    "val_uniformity_z": -3.6597533226013184,
+    "val_collapse_std_z_mean": 0.08714623749256134,
+    "val_collapse_std_z_min": 0.07146116346120834,
+    "val_alignment_h": 0.11910303682088852,
+    "val_uniformity_h": -2.489182472229004,
+    "val_collapse_std_h_mean": 0.05278250575065613,
+    "val_collapse_std_h_min": 0.028666142374277115,
+    "train_loss_epoch": 0.17589527368545532,
+    "train_pos_sim_epoch": 0.8661428689956665,
+    "train_neg_sim_epoch": 0.02571072056889534
+  }
+}

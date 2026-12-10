@@ -5,7 +5,11 @@ Importing config loads the first NT-Xent proxy, which is the default run.
 """
 
 import importlib.util
+import os
 from pathlib import Path
+
+# Leading underscore keeps load() from deleting this. It is unset unless a process opts in.
+_OFFICIAL_TEST_ENV = "PART_B_OFFICIAL_TEST"
 
 _config_dir = Path(__file__).resolve().parent / "configs"
 
@@ -35,15 +39,23 @@ def load(name):
 load("b1_ntxent_t0p07")
 
 
-def require_official_test():
-    """Refuse the official test split unless this config was approved for it.
+def official_test_opt_in():
+    """True only when this process was started with the explicit test opt-in."""
+    return os.environ.get(_OFFICIAL_TEST_ENV) == "1"
 
-    ALLOW_TEST defaults to false. Proxy runs leave it false. A final config
-    sets it to true only after validation has already chosen that run.
+
+def require_official_test():
+    """Refuse the official test split unless this run opted in.
+
+    ALLOW_TEST stays false on the saved configs. The opt-in is the environment
+    variable PART_B_OFFICIAL_TEST=1, which official_test.py sets only with
+    --confirm-official-test. A normal evaluate.py or train.py command does not.
     """
-    if not bool(globals().get("ALLOW_TEST", False)):
-        name = globals().get("EXPERIMENT_NAME", "this experiment")
-        raise PermissionError(
-            f"{name} is not approved for the official test split. "
-            "ALLOW_TEST is false. Set it to true only on a config selected from validation."
-        )
+    if bool(globals().get("ALLOW_TEST", False)) or official_test_opt_in():
+        return
+    name = globals().get("EXPERIMENT_NAME", "this experiment")
+    raise PermissionError(
+        f"{name} is not approved for the official test split. "
+        "ALLOW_TEST is false. Official test evaluation is disabled unless "
+        "PART_B_OFFICIAL_TEST=1 is set by python official_test.py --confirm-official-test."
+    )

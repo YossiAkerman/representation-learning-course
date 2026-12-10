@@ -1,0 +1,30 @@
+{
+  "experiment": "probe_b2_selected",
+  "model": "linear_probe",
+  "dataset": "tinyimagenet",
+  "loss_name": "nt_xent",
+  "temperature": 0.07,
+  "margin": 1.0,
+  "augmentations": [
+    "crop"
+  ],
+  "latent_dim": 256,
+  "projector_dim": 128,
+  "learning_rate": 0.001,
+  "epochs": 10,
+  "batch_size": 128,
+  "seed": 42,
+  "allow_test": false,
+  "metrics": {
+    "train_loss": 4.763011932373047,
+    "train_loss_step": 5.41021728515625,
+    "train_accuracy": 0.09727777540683746,
+    "train_accuracy_step": 0.125,
+    "val_loss": 4.811083793640137,
+    "val_accuracy": 0.09489999711513519,
+    "val_top5": 0.24300000071525574,
+    "train_loss_epoch": 4.763011932373047,
+    "train_accuracy_epoch": 0.09727777540683746,
+    "train_top5": 0.25058889389038086
+  }
+}

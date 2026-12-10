@@ -1,0 +1,9 @@
+{
+  "experiment": "cifar_eval_b2_selected",
+  "protocol": "knn",
+  "dataset": "cifar100",
+  "split": "val",
+  "label_fraction": 100,
+  "top1": 0.186,
+  "top5": 0.4096
+}

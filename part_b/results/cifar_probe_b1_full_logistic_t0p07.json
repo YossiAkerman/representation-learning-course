@@ -1,0 +1,34 @@
+{
+  "experiment": "cifar_probe_b1_full_logistic_t0p07",
+  "model": "linear_probe",
+  "dataset": "cifar100",
+  "loss_name": "nt_logistic",
+  "temperature": 0.07,
+  "margin": 1.0,
+  "augmentations": [
+    "crop",
+    "flip",
+    "jitter",
+    "grayscale",
+    "blur"
+  ],
+  "latent_dim": 256,
+  "projector_dim": 128,
+  "learning_rate": 0.001,
+  "epochs": 10,
+  "batch_size": 128,
+  "seed": 42,
+  "allow_test": false,
+  "metrics": {
+    "train_loss": 3.2086844444274902,
+    "train_loss_step": 3.29302978515625,
+    "train_accuracy": 0.23808889091014862,
+    "train_accuracy_step": 0.1805555522441864,
+    "val_loss": 3.263291358947754,
+    "val_accuracy": 0.2329999953508377,
+    "val_top5": 0.4991999864578247,
+    "train_loss_epoch": 3.2086844444274902,
+    "train_accuracy_epoch": 0.23808889091014862,
+    "train_top5": 0.5092889070510864
+  }
+}

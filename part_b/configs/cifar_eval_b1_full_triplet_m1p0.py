@@ -1,0 +1,36 @@
+# CIFAR-100 evaluation of a Tiny-ImageNet encoder. train.py refuses this file.
+
+EXPERIMENT_NAME = 'cifar_eval_b1_full_triplet_m1p0'
+MODEL = 'simclr'
+DATASET = 'cifar100'
+DATASET_NAME = 'zh-plus/tiny-imagenet'
+LATENT_DIM = 256
+PROJECTOR_DIM = 128
+LOSS_NAME = 'triplet'
+TEMPERATURE = 0.1
+MARGIN = 1.0
+AUGMENTATIONS = ('crop', 'flip', 'jitter', 'grayscale', 'blur')
+SELECTION_SOURCE = 'b1_cifar_eval'
+LEARNING_RATE = 0.001
+BATCH_SIZE = 128
+NUM_EPOCHS = 0
+SEED = 42
+NUM_CLASSES = 100
+VAL_PER_CLASS = 50
+NUM_WORKERS = 0
+LABEL_FRACTION = 1.0
+PROXY_PER_CLASS = None
+DATA_DIR = 'dataset/'
+SPLITS_DIR = 'splits'
+ACCELERATOR = 'auto'
+DEVICES = 1
+PRECISION = '16-mixed'
+CHECKPOINT_DIR = 'checkpoints/cifar_eval_b1_full_triplet_m1p0'
+ENCODER_PATH = 'checkpoints/b1_full_triplet_m1p0/encoder.pt'
+PRETRAINED_ENCODER = 'checkpoints/b1_full_triplet_m1p0/encoder.pt'
+LOG_DIR = 'tb_logs'
+RESULTS_DIR = 'results'
+FIGURES_DIR = 'figures'
+KNN_K = 20
+EVAL_ONLY = True
+ALLOW_TEST = False
