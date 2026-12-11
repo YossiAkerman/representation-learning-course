@@ -150,3 +150,22 @@ The archive contains only `tb_logs/`. It stops if that tree contains a dataset d
 ```bash
 tensorboard --logdir tb_logs
 ```
+
+## Fresh clone setup
+
+From part_b/:
+
+```bash
+mkdir -p ../part_a/dataset
+pip install -r requirements.txt
+python smoke_test.py
+```
+
+## Extracting TensorBoard logs
+
+```bash
+tar -xzf tb_logs_archive.tar.gz
+tensorboard --logdir tb_logs
+```
+
+No retraining or official test evaluation is required to inspect the archived logs.
