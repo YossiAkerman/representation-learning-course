@@ -4,6 +4,8 @@
 
 Rows come from result JSON. A metric cell is left blank when that file does
 not contain it. Official test files are included only when they already exist.
+results/geometry_complete/ is a later measurement and is not mixed into these
+tables. Historical geometry stays in the geometry columns of these summaries.
 """
 
 import csv
@@ -26,6 +28,7 @@ COLUMNS = [
     "augmentations",
     "dataset",
     "split",
+    "result_set",
     "protocol",
     "top1",
     "top5",
@@ -168,6 +171,7 @@ def measurement_row(base, payload, source_name, protocol, split):
     row = dict(base)
     row["protocol"] = protocol
     row["split"] = split
+    row["result_set"] = "official_test" if str(source_name).startswith("official_test/") else "validation"
     row["source_file"] = source_name
     if payload.get("dataset") and row["dataset"] and payload.get("dataset") != row["dataset"]:
         add_note(row, f"file dataset is {payload.get('dataset')}")
@@ -239,7 +243,7 @@ def rows_from_probe(base, payload, source_name):
 def write_table(path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=COLUMNS)
+        writer = csv.DictWriter(handle, fieldnames=COLUMNS, lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -283,6 +287,9 @@ def main():
         seen_sources.add(filename)
         payload, problem = read_json(path)
         if problem:
+            return
+        if payload.get("provenance") == "geometry_complete":
+            gaps.append(f"{filename}: skipped; geometry_complete evidence is not a historical geometry file")
             return
         experiment = payload.get("experiment") or ""
         config = configs.get(experiment, {})

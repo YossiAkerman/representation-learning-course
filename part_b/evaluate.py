@@ -3,12 +3,15 @@
 k-NN uses clean images, cosine similarity of L2-normalized h, k = 20, and
 votes weighted by cosine values clamped at 0. The bank is the labeled
 training set after the proxy subset, so a B1 proxy bank is those 4,000
-images and a full run uses all 90,000. Geometry is alignment of two augmented
-views, plus uniformity and per-dimension std of the clean validation embeddings.
+images and a full run uses all 90,000. Geometry loads last.ckpt so the
+projection head is available. encoder.pt does not contain that head.
+Alignment pairs the two augmented views. Uniformity and the per-dimension
+standard deviation use both of those views after L2 normalization.
 """
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 import torch
@@ -17,7 +20,7 @@ from torch.utils.data import DataLoader
 import config
 from augmentations import ContrastiveTransformations, build_view_transform
 from datamodule import TwoViewDataset
-from metrics import alignment, collapse_std, uniformity
+from metrics import alignment, collapse_std_per_dim, uniformity
 from model import SimCLR, build_encoder
 from train import build_datamodule
 
@@ -177,34 +180,85 @@ def _load_simclr():
     return SimCLR.load_from_checkpoint(checkpoint, map_location="cpu")
 
 
+def _std_summary(embeddings):
+    """Per-coordinate population std, plus the mean and minimum of that vector."""
+    std = collapse_std_per_dim(embeddings)
+    values = [float(item) for item in std.detach().cpu()]
+    mean_std = float(std.mean())
+    min_std = float(std.min())
+    if not values:
+        raise ValueError("per-dimension standard deviation is empty")
+    if any(not math.isfinite(item) or item < 0.0 for item in values):
+        raise ValueError("per-dimension standard deviation must be finite and nonnegative")
+    if not math.isclose(sum(values) / len(values), mean_std, rel_tol=0, abs_tol=1e-5):
+        raise ValueError("mean of the per-dimension std does not match the summary")
+    if not math.isclose(min(values), min_std, rel_tol=0, abs_tol=1e-5):
+        raise ValueError("minimum of the per-dimension std does not match the summary")
+    return values, mean_std, min_std
+
+
 def _dataset_geometry(first, second, max_points):
     """Alignment of the pairs, then uniformity and std on both views together."""
     both = torch.cat([first, second], dim=0)
-    mean_std, min_std = collapse_std(both)
+    per_dim, mean_std, min_std = _std_summary(both)
     used = min(both.shape[0], max_points) if max_points is not None else both.shape[0]
     return {
         "alignment": float(alignment(first, second)),
         "uniformity": float(uniformity(both, max_points=max_points, seed=config.SEED)),
-        "collapse_std_mean": float(mean_std),
-        "collapse_std_min": float(min_std),
+        "collapse_std_mean": mean_std,
+        "collapse_std_min": min_std,
+        "collapse_std_per_dim": per_dim,
         "points": int(both.shape[0]),
         "uniformity_points": int(used),
     }
 
 
-def run_geometry(split, max_points=2048):
-    """Dataset-level geometry on z-hat, plus the same three numbers on h.
+def geometry_output_path(split, destination=None):
+    """Historical geometry stays in results/. New evidence has its own directory."""
+    name = f"{config.EXPERIMENT_NAME}_geometry_{split}.json"
+    if destination is None:
+        return _results_path(name, official_test=(split == "test"))
+    if split != "val":
+        raise PermissionError(
+            "Geometry evidence written outside the historical results files is validation-only. "
+            "It cannot read the official test split."
+        )
+    directory = Path(destination)
+    if directory.name != "geometry_complete":
+        raise ValueError("New geometry evidence must be written to a geometry_complete directory.")
+    path = directory / f"{config.EXPERIMENT_NAME}_geometry_val.json"
+    historical = Path(getattr(config, "RESULTS_DIR", "results")) / f"{config.EXPERIMENT_NAME}_geometry_val.json"
+    if path.resolve() == historical.resolve():
+        raise ValueError(f"Refusing to overwrite {historical}")
+    directory.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def run_geometry(split, max_points=2048, destination=None, datamodule=None, model=None, extra=None):
+    """Dataset-level geometry on z-hat, plus the same numbers on h.
 
     Alignment uses the two augmented views of each image. Uniformity and the
     per-dimension standard deviation use both of those views, L2-normalized.
     Uniformity is one log-mean-exp. If there are more than max_points vectors,
-    one seeded subset of that size is drawn first. The h block is a diagnostic
-    and is not the assignment metric.
+    one seeded subset of that size is drawn first. The standard deviation uses
+    every vector, not that subset. The h block is a diagnostic and is not the
+    assignment metric. destination writes a new file and does not replace the
+    historical geometry JSON. A supplied datamodule is only for a synthetic check.
     """
-    datamodule = build_datamodule()
-    datamodule.prepare_data()
-    datamodule.setup()
-    model = _load_simclr().to(pick_device())
+    if destination is not None and split != "val":
+        raise PermissionError(
+            "Geometry evidence written outside the historical results files is validation-only. "
+            "It cannot read the official test split."
+        )
+    if datamodule is None:
+        datamodule = build_datamodule()
+        datamodule.prepare_data()
+        datamodule.setup()
+    elif split != "val":
+        raise PermissionError("A synthetic geometry run cannot open the official test split.")
+    if model is None:
+        model = _load_simclr()
+    model = model.to(pick_device())
     model.eval()
     clean = datamodule.val_ds if split == "val" else datamodule.test_ds
     transform = ContrastiveTransformations(build_view_transform(getattr(config, "AUGMENTATIONS", "full")))
@@ -226,6 +280,8 @@ def run_geometry(split, max_points=2048):
             h2_parts.append(h2.float().cpu())
     z_metrics = _dataset_geometry(torch.cat(z1_parts), torch.cat(z2_parts), max_points)
     h_metrics = _dataset_geometry(torch.cat(h1_parts), torch.cat(h2_parts), max_points)
+    if z_metrics["points"] != h_metrics["points"]:
+        raise RuntimeError("z and h geometry were computed on different numbers of embeddings")
     payload = {
         "experiment": config.EXPERIMENT_NAME,
         "protocol": "geometry",
@@ -235,20 +291,28 @@ def run_geometry(split, max_points=2048):
         "uniformity_z": z_metrics["uniformity"],
         "collapse_std_z_mean": z_metrics["collapse_std_mean"],
         "collapse_std_z_min": z_metrics["collapse_std_min"],
+        "collapse_std_z_per_dim": z_metrics["collapse_std_per_dim"],
         "alignment_h": h_metrics["alignment"],
         "uniformity_h": h_metrics["uniformity"],
         "collapse_std_h_mean": h_metrics["collapse_std_mean"],
         "collapse_std_h_min": h_metrics["collapse_std_min"],
+        "collapse_std_h_per_dim": h_metrics["collapse_std_per_dim"],
+        "projection_dim": len(z_metrics["collapse_std_per_dim"]),
+        "latent_dim": len(h_metrics["collapse_std_per_dim"]),
+        "num_embeddings": z_metrics["points"],
         "uniformity_max_points": max_points,
         "uniformity_seed": config.SEED,
         "uniformity_points_z": z_metrics["uniformity_points"],
         "uniformity_note": (
             "Uniformity is a single log-mean-exp on L2-normalized vectors from both "
             "augmented views. When the set is larger than uniformity_max_points, one "
-            "seeded subset is used. Batch averages are not combined."
+            "seeded subset is used. Batch averages are not combined. "
+            "The per-dimension standard deviation uses every embedding."
         ),
     }
-    path = _results_path(f"{config.EXPERIMENT_NAME}_geometry_{split}.json", official_test=(split == "test"))
+    if extra:
+        payload.update(extra)
+    path = geometry_output_path(split, destination)
     path.write_text(json.dumps(payload, indent=2))
     print(
         f"Geometry {split}: alignment_z {payload['alignment_z']:.4f}, "

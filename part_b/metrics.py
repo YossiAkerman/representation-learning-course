@@ -47,12 +47,22 @@ def uniformity(embeddings, t=2.0, max_points=None, seed=42):
     return torch.log(values.mean())
 
 
+def collapse_std_per_dim(embeddings):
+    """Population standard deviation of each coordinate after L2 normalization.
+
+    The result has one value per embedding dimension: 128 for a projection z,
+    or 256 for an encoder representation h. Population std (not the sample
+    std) is used, so a constant set of any size stays at 0 instead of NaN.
+    """
+    z = F.normalize(embeddings.float(), dim=-1)
+    return z.std(dim=0, unbiased=False)
+
+
 def collapse_std(embeddings):
     """Mean and minimum per-dimension std of L2-normalized embeddings.
 
     A collapsed encoder maps every image to one point, so both numbers are 0.
     Population std is used so a constant batch of any size stays defined.
     """
-    z = F.normalize(embeddings.float(), dim=-1)
-    std = z.std(dim=0, unbiased=False)
+    std = collapse_std_per_dim(embeddings)
     return std.mean(), std.min()

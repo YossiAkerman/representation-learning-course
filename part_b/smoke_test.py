@@ -37,9 +37,10 @@ from augmentations import (
     resolve_augmentations,
 )
 from datamodule import CIFAR100DataModule, TinyImageNetDataModule, TwoViewDataset, class_counts, verify_dataset
-from evaluate import _unshuffled_loader, accuracy_from_scores, weighted_knn
+from evaluate import _unshuffled_loader, accuracy_from_scores, run_geometry, weighted_knn
 from losses import negative_mask, nt_logistic_loss, nt_xent_loss, positive_index, triplet_loss
-from metrics import alignment, collapse_std, uniformity
+from metrics import alignment, collapse_std, collapse_std_per_dim, uniformity
+from complete_geometry import checkpoint_issues, discover, write_comparison_plots
 from model import EncoderClassifier, SimCLR, build_encoder
 from search import (
     PROXY_PER_CLASS,
@@ -357,9 +358,35 @@ def main():
         not torch.allclose(batch_average, uniformity(torch.cat([repeated, opposite]))),
     )
     mean_std, min_std = collapse_std(torch.ones(8, 16))
+    spread = collapse_std_per_dim(torch.eye(4))
     spread_std, _ = collapse_std(torch.eye(4))
     check(passed, "a constant embedding has collapse std 0", float(mean_std) == 0.0 and float(min_std) == 0.0)
     check(passed, "a non-collapsed embedding has positive per-dimension std", float(spread_std) > 0.0)
+    wide_z = torch.randn(12, 128)
+    wide_h = torch.randn(12, 256)
+    z_std = collapse_std_per_dim(wide_z)
+    h_std = collapse_std_per_dim(wide_h)
+    z_mean, z_min = collapse_std(wide_z)
+    h_mean, h_min = collapse_std(wide_h)
+    per_dim_ok = (
+        tuple(z_std.shape) == (128,)
+        and tuple(h_std.shape) == (256,)
+        and torch.isfinite(z_std).all()
+        and torch.isfinite(h_std).all()
+        and float(z_std.min()) >= 0.0
+        and float(h_std.min()) >= 0.0
+        and torch.allclose(z_std.mean(), z_mean)
+        and torch.allclose(z_std.min(), z_min)
+        and torch.allclose(h_std.mean(), h_mean)
+        and torch.allclose(h_std.min(), h_min)
+    )
+    constant = collapse_std_per_dim(torch.ones(6, 128))
+    check(passed, "per-dimension std has one finite nonnegative value per coordinate", per_dim_ok)
+    check(
+        passed,
+        "a constant embedding has a zero per-dimension std of the right length",
+        tuple(constant.shape) == (128,) and torch.count_nonzero(constant) == 0,
+    )
 
     ordered = resolve_augmentations(("blur", "crop"))
     images = torch.rand(8, 3, 64, 64)
@@ -732,6 +759,95 @@ def main():
     cifar_batch, _ = next(iter(cifar.val_dataloader()))
     check(passed, "CIFAR-100 splits are 45000, 5000, and 10000", len(cifar.train_ds) == 45000 and len(cifar.val_ds) == 5000 and len(cifar.test_ds) == 10000)
     check(passed, "CIFAR-100 batch is RGB 64x64 in [0, 1]", tuple(cifar_batch.shape[1:]) == (3, 64, 64) and float(cifar_batch.min()) >= 0.0 and float(cifar_batch.max()) <= 1.0)
+
+    historical_geometry = root / "results" / "b1_ntxent_t0p07_geometry_val.json"
+    historical_bytes = historical_geometry.read_bytes() if historical_geometry.is_file() else None
+    simclr_rows = discover()
+    simclr_names = {row["name"] for row in simclr_rows}
+    check(
+        passed,
+        "complete geometry keeps the 32 SimCLR runs and excludes probes and eval-only configs",
+        len(simclr_rows) == 32
+        and "probe_b1_batch64_ntxent_t0p07" not in simclr_names
+        and "cifar_eval_b1_full_ntxent_t0p07" not in simclr_names
+        and all(not row["issues"] for row in simclr_rows),
+    )
+    check(
+        passed,
+        "a linear-probe checkpoint is not a SimCLR geometry checkpoint",
+        bool(checkpoint_issues(root / "checkpoints" / "probe_b1_batch64_ntxent_t0p07" / "last.ckpt"))
+        and checkpoint_issues(root / "checkpoints" / "b1_full_ntxent_t0p07" / "last.ckpt") == [],
+    )
+
+    class _ValidationOnly:
+        batch_size = 2
+
+        @property
+        def val_ds(self):
+            return _Images()
+
+        @property
+        def test_ds(self):
+            raise AssertionError("official test split")
+
+    config.load("b1_ntxent_t0p07")
+    synthetic = SimCLR(0.001, 256, 128, 0.07, 1.0, "nt_xent")
+    observed = {}
+    real_encode = synthetic.encode
+
+    def _watched_encode(images):
+        observed["grad_enabled"] = torch.is_grad_enabled()
+        observed["training"] = synthetic.training
+        return real_encode(images)
+
+    synthetic.encode = _watched_encode
+    evidence_root = Path(tempfile.mkdtemp(prefix="geometry-complete-"))
+    evidence_dir = evidence_root / "geometry_complete"
+    refused_test = False
+    try:
+        run_geometry("test", destination=evidence_dir, datamodule=_ValidationOnly(), model=synthetic)
+    except PermissionError:
+        refused_test = True
+    payload = run_geometry(
+        "val",
+        destination=evidence_dir,
+        datamodule=_ValidationOnly(),
+        model=synthetic,
+        extra={"provenance": "geometry_complete"},
+    )
+    written_path = evidence_dir / "b1_ntxent_t0p07_geometry_val.json"
+    written = json.loads(written_path.read_text())
+    for plot_name in (
+        "b1_full_ntxent_t0p07",
+        "b1_full_logistic_t0p07",
+        "b1_full_triplet_m1p0",
+        "b1_batch64_ntxent_t0p07",
+        "b2_selected",
+    ):
+        plot_payload = dict(written)
+        plot_payload["experiment"] = plot_name
+        (evidence_dir / f"{plot_name}_geometry_val.json").write_text(json.dumps(plot_payload))
+    plot_dir = evidence_root / "figures"
+    plot_paths, plot_missing = write_comparison_plots(evidence_dir, plot_dir)
+    unchanged = historical_bytes is not None and historical_geometry.read_bytes() == historical_bytes
+    synthetic_ok = (
+        refused_test
+        and payload["split"] == "val"
+        and written["provenance"] == "geometry_complete"
+        and written["projection_dim"] == 128
+        and written["latent_dim"] == 256
+        and len(written["collapse_std_z_per_dim"]) == 128
+        and len(written["collapse_std_h_per_dim"]) == 256
+        and written["num_embeddings"] == len(_Images()) * 2
+        and observed.get("grad_enabled") is False
+        and observed.get("training") is False
+        and unchanged
+        and len(plot_paths) == 2
+        and not plot_missing
+        and all(path.is_file() and path.stat().st_size > 0 for path in plot_paths)
+    )
+    check(passed, "synthetic geometry stays on validation, keeps old files, and plots both widths", synthetic_ok)
+    shutil.rmtree(evidence_root)
 
     ckpt_dir = root / "checkpoints" / "smoke"
     log_dir = root / "tb_logs" / "smoke"
